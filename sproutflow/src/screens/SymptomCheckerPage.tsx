@@ -4,13 +4,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { addDoc, collection, writeBatch, doc } from 'firebase/firestore';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AnalyticsColors as C, cardShadow } from '../analytics/config';
+import { db } from '../api/firebaseConfig';
+import { useUid } from '../auth/AuthProvider';
+import { plantPhotoUri } from '../utils/plantPhotos';
 
 const PLANT_PHOTO = require('../../assets/images/symptom-plant.jpg');
 
@@ -35,6 +39,10 @@ export default function SymptomCheckerPage() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [treated, setTreated] = useState(false);
+  const uid = useUid();
+  // File name of the photo taken with the plant camera (/plant-camera), if the page was opened from there.
+  const { photo } = useLocalSearchParams<{ photo?: string }>();
+  const userPhoto = plantPhotoUri(typeof photo === 'string' ? photo : null);
 
   const steps = [
     { title: 'Foliage assessment', ok: true },
@@ -48,6 +56,38 @@ export default function SymptomCheckerPage() {
     Alert.alert('Foliage assessment', FOLIAGE_FINDINGS.map((f) => `• ${f}`).join('\n'));
   };
 
+  /** Saves the photo diagnosis and its treatment steps (same collections as Module 7). */
+  const startTreatment = async () => {
+    setTreated(true);
+    try {
+      const at = new Date().toISOString();
+      const diag = await addDoc(collection(db, 'health_diagnoses'), {
+        ownerId: uid,
+        source: 'photo',
+        hasUserPhoto: userPhoto !== null,
+        title: 'Foliage assessment',
+        severity: 'medium',
+        cause: FOLIAGE_FINDINGS[FOLIAGE_FINDINGS.length - 1],
+        findings: FOLIAGE_FINDINGS,
+        photoDiagnosisPercent: PHOTO_DIAGNOSIS_PERCENT,
+        created_at: at,
+      });
+      const batch = writeBatch(db);
+      for (const label of TREATMENT_PLAN) {
+        batch.set(doc(collection(db, 'treatment_tasks')), {
+          ownerId: uid,
+          diagnosisId: diag.id,
+          label,
+          done: false,
+          created_at: at,
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      Alert.alert('Treatment not saved', error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const onTreat = () => {
     const plan = TREATMENT_PLAN.map((s, i) => `${i + 1}. ${s}`).join('\n');
     if (treated) {
@@ -56,7 +96,7 @@ export default function SymptomCheckerPage() {
     }
     Alert.alert('Treatment plan', plan, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Start treatment', onPress: () => setTreated(true) },
+      { text: 'Start treatment', onPress: startTreatment },
     ]);
   };
 
@@ -81,7 +121,23 @@ export default function SymptomCheckerPage() {
         <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
           <Text style={styles.sectionTitle}>Symptom checker wizard</Text>
           <View style={styles.wizardCard}>
-            <Image source={PLANT_PHOTO} style={styles.photo} contentFit="cover" accessibilityLabel="Photo of the potted plant" />
+            <View style={styles.photo}>
+              <Image
+                source={userPhoto ? { uri: userPhoto } : PLANT_PHOTO}
+                style={styles.photoImg}
+                contentFit="cover"
+                accessibilityLabel={userPhoto ? 'Photo you took of your plant' : 'Photo of the potted plant'}
+              />
+              <Pressable
+                onPress={() => router.replace('/plant-camera')}
+                style={({ pressed }) => [styles.retake, pressed && styles.pressed]}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={userPhoto ? 'Take a new photo' : 'Take a photo of your plant'}
+              >
+                <Ionicons name="camera" size={18} color={C.onPrimary} />
+              </Pressable>
+            </View>
             <View style={styles.checks}>
               {steps.map((s) => (
                 <View key={s.title} style={styles.checkRow} accessibilityLabel={`${s.title}: ${s.ok ? 'passed' : 'not done'}`}>
@@ -170,6 +226,18 @@ const styles = StyleSheet.create({
     ...cardShadow,
   },
   photo: { width: '40%', backgroundColor: C.primaryTint },
+  photoImg: { flex: 1 },
+  retake: {
+    position: 'absolute',
+    right: 8,
+    bottom: 8,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(23, 36, 28, 0.6)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   checks: { flex: 1, justifyContent: 'center', gap: 16, paddingVertical: 16, paddingHorizontal: 12 },
   checkRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkText: { flex: 1, color: C.text, fontSize: 14, fontWeight: '500' },

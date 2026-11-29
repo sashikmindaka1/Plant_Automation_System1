@@ -89,7 +89,8 @@ export default function Auth() {
 
       if (mode === 'login') {
         await signInWithEmailAndPassword(auth, cleanEmail, password);
-        router.replace('/zones' as any);
+        // Home is the app's main screen; Zones is one tap away (More → Greenhouse Zones).
+        router.replace('/');
       } else {
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
         await updateProfile(cred.user, { displayName: cleanName });
@@ -108,7 +109,7 @@ export default function Auth() {
         );
 
         Alert.alert('Account Created', 'Welcome to SproutFlow!');
-        router.replace('/zones' as any);
+        router.replace('/');
       }
     } catch (err) {
       Alert.alert(

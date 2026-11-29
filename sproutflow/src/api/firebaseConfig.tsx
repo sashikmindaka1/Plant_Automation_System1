@@ -1,5 +1,6 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, getReactNativePersistence, initializeAuth, type Auth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
 // Safely loads the API keys from your .env file
@@ -15,7 +16,17 @@ const firebaseConfig = {
 // Initialize Firebase safely (avoids duplicate app error on hot reload)
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
+// Firebase Auth with the session kept in AsyncStorage, so users stay signed in after closing the app.
+function createAuth(): Auth {
+  try {
+    return initializeAuth(app, { persistence: getReactNativePersistence(AsyncStorage) });
+  } catch {
+    // Already initialized (hot reload).
+    return getAuth(app);
+  }
+}
+
 // Initialize and export Firebase Auth & Cloud Firestore
-export const auth = getAuth(app);
+export const auth = createAuth();
 export const db = getFirestore(app);
 export default app;

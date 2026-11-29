@@ -12,6 +12,9 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
 
+import SensorPlantPicker from '../components/telemetry/SensorPlantPicker';
+import { useVirtualSensorSync } from '../data/virtualSensor';
+
 export default function MockSimulatorScreen() {
   // Master simulation & override states
   const [isEngineActive, setIsEngineActive] = useState(true);
@@ -31,6 +34,25 @@ export default function MockSimulatorScreen() {
   // Simulated alerts states
   const [soilMoistureAlert, setSoilMoistureAlert] = useState(true);
   const [waterTankAlert, setWaterTankAlert] = useState(false);
+
+  // Firebase: these values follow the selected plant's virtual sensor (mock_sensor_state) and
+  // slider changes / engine ticks are saved for Home, Garden, Auto Watering and Analytics.
+  const sensor = useVirtualSensorSync({
+    engineActive: isEngineActive,
+    values: {
+      soilMoisturePercent: soilMoisture,
+      waterTankLevelPercent: waterTank,
+      temperatureCelsius: temperature,
+      lightLux: light,
+    },
+    apply: (v) => {
+      setSoilMoisture(v.soilMoisturePercent);
+      setWaterTank(v.waterTankLevelPercent);
+      setTemperature(v.temperatureCelsius);
+      setLight(v.lightLux);
+    },
+    alerts: { soil: soilMoistureAlert, tank: waterTankAlert },
+  });
 
   // Disable All Handler
   const handleDisableAll = () => {
@@ -142,6 +164,9 @@ export default function MockSimulatorScreen() {
             <Text style={styles.disableButtonText}>DISABLE ALL</Text>
           </TouchableOpacity>
         </View>
+
+        {/* FIREBASE: plant picker + sync status */}
+        <SensorPlantPicker sensor={sensor} />
 
         {/* SECTION 1: TELEMETRY ENGINE */}
         <View style={styles.card}>

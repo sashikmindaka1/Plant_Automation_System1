@@ -17,6 +17,8 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { db } from '../api/firebaseConfig';
+import { useUid } from '../auth/AuthProvider';
+import { usePlants } from '../data/garden';
 import { diagnose, Diagnosis, Symptom, SYMPTOMS, Telemetry } from '../utils/diagnosisEngine';
 
 // Colors (same palette as Module 6)
@@ -35,12 +37,7 @@ const C = {
     line: '#E2E8F0',
 };
 
-// Hardcoded plant list (later this can come from Module 3)
-const PLANTS = [
-    { id: 'plant_104', name: 'Balcony Monstera' },
-    { id: 'plant_105', name: 'Living Room Fern' },
-    { id: 'plant_106', name: 'Backyard Aloe' },
-];
+// The plant list comes from Module 3 (users/{uid}/plants in Firestore).
 
 // Used when no telemetry is found in Firestore (shared JSON contract values)
 const SAMPLE_TELEMETRY: Telemetry = {
@@ -83,8 +80,12 @@ export default function SymptomChecker() {
         }
     }
 
+    const uid = useUid();
+    const { plants: PLANTS, loading: plantsLoading } = usePlants();
     const [step, setStep] = useState<'wizard' | 'result' | 'tracker'>('wizard');
-    const [plantId, setPlantId] = useState(PLANTS[0].id);
+    const [pickedId, setPlantId] = useState<string | null>(null);
+    // First plant until the user picks one.
+    const plantId = pickedId ?? PLANTS[0]?.id ?? '';
     const [symptoms, setSymptoms] = useState<Symptom[]>([]);
     const [telemetry, setTelemetry] = useState<Telemetry>(SAMPLE_TELEMETRY);
     const [liveData, setLiveData] = useState(false);
@@ -130,6 +131,7 @@ export default function SymptomChecker() {
         try {
             // health_diagnoses table
             const diagRef = await addDoc(collection(db, 'health_diagnoses'), {
+                ownerId: uid,
                 plantId: plantId,
                 symptoms: symptoms,
                 telemetry: telemetry,
@@ -142,6 +144,7 @@ export default function SymptomChecker() {
             // treatment_tasks table (one document per step)
             for (const task of newTasks) {
                 const taskRef = await addDoc(collection(db, 'treatment_tasks'), {
+                    ownerId: uid,
                     diagnosisId: diagRef.id,
                     plantId: plantId,
                     label: task.label,
@@ -218,6 +221,10 @@ export default function SymptomChecker() {
                     <View>
                         <Text style={styles.sectionTitle}>1. Choose your plant</Text>
                         <View style={styles.card}>
+                            {plantsLoading && <ActivityIndicator color={C.green700} />}
+                            {!plantsLoading && PLANTS.length === 0 && (
+                                <Text style={styles.plantName}>No plants yet. Add one in My Garden first.</Text>
+                            )}
                             {PLANTS.map((plant) => (
                                 <TouchableOpacity
                                     key={plant.id}
@@ -254,7 +261,7 @@ export default function SymptomChecker() {
 
                         <TouchableOpacity
                             style={[styles.button, symptoms.length === 0 && styles.buttonDisabled]}
-                            disabled={symptoms.length === 0 || loading}
+                            disabled={symptoms.length === 0 || loading || !plantId}
                             onPress={onDiagnose}
                         >
                             {loading ? (

@@ -1,0 +1,104 @@
+rules_version = '2';
+
+// SproutFlow Firestore security rules.
+// Every user only reads and writes their own data:
+//   user_settings/{uid}                    owner only (Module 1 profile + settings)
+//   zones (userId)                         owner only (Module 1)
+//   users/{uid}/plants                     owner only (plant twins)
+//   team collections with an `ownerId`     owner only
+// Deploy: Firebase Console → Firestore Database → Rules (paste and Publish),
+// or `npx firebase-tools deploy --only firestore:rules` from the repository root.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isUser(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    // The stored document belongs to the caller.
+    function ownsDoc() {
+      return signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // The document being written belongs to the caller.
+    function writesOwnDoc() {
+      return signedIn() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    // Module 1: profile and settings.
+    match /user_settings/{uid} {
+      allow read, write: if isUser(uid);
+    }
+
+    // Module 1: greenhouse zones, one doc per zone with `userId`.
+    match /zones/{id} {
+      allow read, delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Plant twins (users/{uid}/plants).
+    match /users/{uid} {
+      allow read, write: if isUser(uid);
+
+      match /{subcollection=**} {
+        allow read, write: if isUser(uid);
+      }
+    }
+
+    // Latest telemetry per plant (Module 4 writes; Modules 5–8 read). Doc id = plant id.
+    match /mock_sensor_state/{plantId} {
+      allow read: if signedIn() && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow create: if writesOwnDoc();
+      allow update: if ownsDoc() && writesOwnDoc();
+      allow delete: if ownsDoc();
+    }
+
+    // History and logs: owner only, queried with where('ownerId', '==', uid).
+    match /sensor_reading_history/{id} {
+      allow read, delete: if ownsDoc();
+      allow create: if writesOwnDoc();
+      allow update: if ownsDoc() && writesOwnDoc();
+    }
+
+    match /watering_logs/{id} {
+      allow read, delete: if ownsDoc();
+      allow create: if writesOwnDoc();
+      allow update: if ownsDoc() && writesOwnDoc();
+    }
+
+    match /watering_schedules/{id} {
+      allow read, delete: if ownsDoc();
+      allow create: if writesOwnDoc();
+      allow update: if ownsDoc() && writesOwnDoc();
+    }
+
+    match /health_diagnoses/{id} {
+      allow read, delete: if ownsDoc();
+      allow create: if writesOwnDoc();
+      allow update: if ownsDoc() && writesOwnDoc();
+    }
+
+    match /treatment_tasks/{id} {
+      allow read, delete: if ownsDoc();
+      allow create: if writesOwnDoc();
+      allow update: if ownsDoc() && writesOwnDoc();
+    }
+
+    // Module 6 alerts. The Weather & Alerts screen lists every alert, so signed-in users can read
+    // them and mark them as read. Note: server/sensorSimulator.js writes without signing in, so it
+    // needs the Firebase Admin SDK (service account) once these rules are published.
+    match /notifications/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn();
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_read']);
+    }
+  }
+}
