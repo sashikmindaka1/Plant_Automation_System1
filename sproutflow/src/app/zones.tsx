@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,45 +7,131 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { router } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  getDocs,
+  query,
+  serverTimestamp,
+  where,
+} from 'firebase/firestore';
+import { auth, db } from '../api/firebaseConfig';
+
+type ZoneType = 'Indoor' | 'Outdoor';
 
 interface Zone {
   id: string;
   name: string;
-  zoneType: 'Indoor' | 'Outdoor';
+  zoneType: ZoneType;
   temp: string;
   humidity: string;
 }
 
-const INITIAL_ZONES: Zone[] = [
-  { id: '1', name: 'Indoor Balcony', zoneType: 'Indoor', temp: '26°C', humidity: '60%' },
-  { id: '2', name: 'Backyard Garden', zoneType: 'Outdoor', temp: '30°C', humidity: '70%' },
-];
+const ZONE_PRESETS: Record<ZoneType, { temp: string; humidity: string }> = {
+  Indoor: { temp: '26°C', humidity: '60%' },
+  Outdoor: { temp: '30°C', humidity: '70%' },
+};
 
 export default function Zones() {
-  const [zones, setZones] = useState<Zone[]>(INITIAL_ZONES);
+  const [zones, setZones] = useState<Zone[]>([]);
   const [zoneName, setZoneName] = useState<string>('');
-  const [zoneType, setZoneType] = useState<'Indoor' | 'Outdoor'>('Indoor');
+  const [zoneType, setZoneType] = useState<ZoneType>('Indoor');
+  const [userId, setUserId] = useState<string | null>(auth.currentUser?.uid ?? null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [saving, setSaving] = useState<boolean>(false);
 
-  const handleAddZone = () => {
+  const loadZones = useCallback(async (uid: string | null) => {
+    if (!uid) {
+      setZones([]);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const q = query(collection(db, 'zones'), where('userId', '==', uid));
+      const snap = await getDocs(q);
+
+      const loaded: Zone[] = snap.docs.map((docItem) => {
+        const data = docItem.data();
+        const type: ZoneType = data.zoneType === 'Outdoor' ? 'Outdoor' : 'Indoor';
+        const preset = ZONE_PRESETS[type];
+
+        return {
+          id: docItem.id,
+          name: String(data.name || 'Unnamed Zone'),
+          zoneType: type,
+          temp: data.temp || (data.targetTemp ? `${data.targetTemp}°C` : preset.temp),
+          humidity:
+            data.humidity ||
+            (data.targetHumidity ? `${data.targetHumidity}%` : preset.humidity),
+        };
+      });
+
+      setZones(loaded);
+    } catch (err: any) {
+      Alert.alert('Load Error', err?.message || 'Failed to load zones.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      const uid = user?.uid ?? null;
+      setUserId(uid);
+      loadZones(uid);
+    });
+
+    return unsub;
+  }, [loadZones]);
+
+  const handleAddZone = async () => {
     const trimmed = zoneName.trim();
     if (!trimmed) {
       Alert.alert('Zone Name Required', 'Please enter a zone name (e.g., Living Room).');
       return;
     }
 
-    const newZone: Zone = {
-      id: Date.now().toString(),
-      name: trimmed,
-      zoneType,
-      temp: zoneType === 'Indoor' ? '26°C' : '30°C',
-      humidity: zoneType === 'Indoor' ? '60%' : '70%',
-    };
+    const activeUid = userId || auth.currentUser?.uid;
+    if (!activeUid) {
+      Alert.alert('Sign In Required', 'Please log in first to save zones.');
+      router.replace('/auth' as any);
+      return;
+    }
 
-    setZones((prev) => [...prev, newZone]);
-    setZoneName('');
-    // TODO: Connect to POST /api/zones
+    const preset = ZONE_PRESETS[zoneType];
+
+    try {
+      setSaving(true);
+      const docRef = await addDoc(collection(db, 'zones'), {
+        userId: activeUid,
+        name: trimmed,
+        zoneType,
+        temp: preset.temp,
+        humidity: preset.humidity,
+        createdAt: serverTimestamp(),
+      });
+
+      const newZone: Zone = {
+        id: docRef.id,
+        name: trimmed,
+        zoneType,
+        temp: preset.temp,
+        humidity: preset.humidity,
+      };
+
+      setZones((prev) => [...prev, newZone]);
+      setZoneName('');
+    } catch (err: any) {
+      Alert.alert('Save Error', err?.message || 'Could not create zone.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -62,38 +148,59 @@ export default function Zones() {
           placeholderTextColor="#777"
           value={zoneName}
           onChangeText={setZoneName}
+          editable={!saving}
         />
         <TouchableOpacity
           style={styles.presetChip}
+          disabled={saving}
           onPress={() => setZoneType(zoneType === 'Indoor' ? 'Outdoor' : 'Indoor')}
         >
           <Text style={styles.presetChipText}>{zoneType}</Text>
         </TouchableOpacity>
       </View>
 
-      <TouchableOpacity style={styles.addButton} onPress={handleAddZone}>
-        <Text style={styles.addButtonText}>+ Add New Zone</Text>
+      <TouchableOpacity
+        style={[styles.addButton, saving && styles.buttonDisabled]}
+        onPress={handleAddZone}
+        disabled={saving}
+      >
+        {saving ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.addButtonText}>+ Add New Zone</Text>
+        )}
       </TouchableOpacity>
 
-      <FlatList
-        style={styles.list}
-        data={zones}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>
-              {item.name} ({item.zoneType})
+      {loading ? (
+        <View style={styles.loaderBox}>
+          <ActivityIndicator size="large" color="#2e7d32" />
+        </View>
+      ) : (
+        <FlatList
+          style={styles.list}
+          data={zones}
+          keyExtractor={(item) => item.id}
+          ListEmptyComponent={
+            <Text style={styles.emptyText}>
+              No zones yet. Add your first zone above.
             </Text>
-            <Text style={styles.cardDetails}>
-              Default Temp: {item.temp} | Humidity: {item.humidity}
-            </Text>
-          </View>
-        )}
-      />
+          }
+          renderItem={({ item }) => (
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>
+                {item.name} ({item.zoneType})
+              </Text>
+              <Text style={styles.cardDetails}>
+                Default Temp: {item.temp} | Humidity: {item.humidity}
+              </Text>
+            </View>
+          )}
+        />
+      )}
 
       <TouchableOpacity
         style={styles.profileButton}
-        onPress={() => router.push('/profile')}
+        onPress={() => router.push('/profile' as any)}
       >
         <Text style={styles.profileButtonText}>Go to Profile & Settings →</Text>
       </TouchableOpacity>
@@ -130,8 +237,11 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
   },
+  buttonDisabled: { opacity: 0.7 },
   addButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  loaderBox: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   list: { marginTop: 18 },
+  emptyText: { textAlign: 'center', color: '#777', marginTop: 24, fontSize: 14 },
   card: {
     backgroundColor: '#e8f5e9',
     padding: 15,

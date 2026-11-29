@@ -6,8 +6,17 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { router } from 'expo-router';
+import {
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '../api/firebaseConfig';
 
 type AuthMode = 'login' | 'signup' | 'forgot';
 
@@ -16,9 +25,32 @@ export default function Auth() {
   const [name, setName] = useState<string>('');
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
+  const [loading, setLoading] = useState<boolean>(false);
 
-  const handleAuth = () => {
-    const cleanEmail = email.trim();
+  const getFriendlyError = (err: any) => {
+    const code = err?.code || '';
+    switch (code) {
+      case 'auth/invalid-email':
+        return 'Please enter a valid email address.';
+      case 'auth/user-not-found':
+      case 'auth/invalid-credential':
+        return 'Invalid email or password.';
+      case 'auth/wrong-password':
+        return 'Incorrect password.';
+      case 'auth/email-already-in-use':
+        return 'An account with this email already exists.';
+      case 'auth/weak-password':
+        return 'Password should be at least 6 characters.';
+      case 'auth/network-request-failed':
+        return 'Network error. Please check your internet connection.';
+      default:
+        return err?.message || 'Authentication failed. Please try again.';
+    }
+  };
+
+  const handleAuth = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = name.trim();
 
     if (!cleanEmail || !cleanEmail.includes('@')) {
       Alert.alert('Validation Error', 'Please enter a valid email address.');
@@ -26,15 +58,23 @@ export default function Auth() {
     }
 
     if (mode === 'forgot') {
-      Alert.alert(
-        'Reset Link Sent',
-        `Password reset instructions sent to ${cleanEmail}.`
-      );
-      setMode('login');
+      try {
+        setLoading(true);
+        await sendPasswordResetEmail(auth, cleanEmail);
+        Alert.alert(
+          'Reset Link Sent',
+          `Password reset instructions sent to ${cleanEmail}.`
+        );
+        setMode('login');
+      } catch (err) {
+        Alert.alert('Reset Failed', getFriendlyError(err));
+      } finally {
+        setLoading(false);
+      }
       return;
     }
 
-    if (mode === 'signup' && name.trim().length < 2) {
+    if (mode === 'signup' && cleanName.length < 2) {
       Alert.alert('Validation Error', 'Please enter your full name.');
       return;
     }
@@ -44,9 +84,40 @@ export default function Auth() {
       return;
     }
 
-    console.log(mode === 'login' ? 'Logging in...' : 'Signing up...');
-    // TODO: Connect to backend /api/auth/login or /api/auth/register
-    router.replace('/zones');
+    try {
+      setLoading(true);
+
+      if (mode === 'login') {
+        await signInWithEmailAndPassword(auth, cleanEmail, password);
+        router.replace('/zones' as any);
+      } else {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        await updateProfile(cred.user, { displayName: cleanName });
+
+        await setDoc(
+          doc(db, 'user_settings', cred.user.uid),
+          {
+            email: cleanEmail,
+            fullName: cleanName,
+            darkMode: false,
+            notificationsEnabled: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        Alert.alert('Account Created', 'Welcome to SproutFlow!');
+        router.replace('/zones' as any);
+      }
+    } catch (err) {
+      Alert.alert(
+        mode === 'login' ? 'Login Failed' : 'Sign Up Failed',
+        getFriendlyError(err)
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -67,6 +138,7 @@ export default function Auth() {
           placeholderTextColor="#777"
           value={name}
           onChangeText={setName}
+          editable={!loading}
         />
       )}
 
@@ -78,6 +150,7 @@ export default function Auth() {
         autoCapitalize="none"
         value={email}
         onChangeText={setEmail}
+        editable={!loading}
       />
 
       {mode !== 'forgot' && (
@@ -88,26 +161,39 @@ export default function Auth() {
           secureTextEntry
           value={password}
           onChangeText={setPassword}
+          editable={!loading}
         />
       )}
 
-      <TouchableOpacity style={styles.button} onPress={handleAuth}>
-        <Text style={styles.buttonText}>
-          {mode === 'login'
-            ? 'Login'
-            : mode === 'signup'
-            ? 'Sign Up'
-            : 'Send Reset Link'}
-        </Text>
+      <TouchableOpacity
+        style={[styles.button, loading && styles.buttonDisabled]}
+        onPress={handleAuth}
+        disabled={loading}
+      >
+        {loading ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.buttonText}>
+            {mode === 'login'
+              ? 'Login'
+              : mode === 'signup'
+              ? 'Sign Up'
+              : 'Send Reset Link'}
+          </Text>
+        )}
       </TouchableOpacity>
 
       {mode === 'login' && (
-        <TouchableOpacity onPress={() => setMode('forgot')}>
+        <TouchableOpacity
+          disabled={loading}
+          onPress={() => setMode('forgot')}
+        >
           <Text style={styles.forgotText}>Forgot Password?</Text>
         </TouchableOpacity>
       )}
 
       <TouchableOpacity
+        disabled={loading}
         onPress={() => setMode(mode === 'login' ? 'signup' : 'login')}
       >
         <Text style={styles.switchText}>
@@ -153,6 +239,9 @@ const styles = StyleSheet.create({
     padding: 15,
     borderRadius: 10,
     alignItems: 'center',
+  },
+  buttonDisabled: {
+    opacity: 0.7,
   },
   buttonText: {
     color: '#fff',
