@@ -20,11 +20,17 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "output": "server",
+      "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SproutFlow to use the camera to scan plant QR codes."
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -34,6 +40,7 @@
         }
       ],
       "expo-sharing"
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
