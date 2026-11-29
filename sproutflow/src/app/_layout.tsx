@@ -1,10 +1,17 @@
 import { Stack } from 'expo-router';
+import { useEffect } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { AuthProvider, useAuth } from '../auth/AuthProvider';
+import { ensureStarterGarden } from '../data/garden';
 
 function RootStack() {
     const { user, initializing } = useAuth();
+
+    // First sign-in of an account: starter zones, plant twins and their first sensor readings.
+    useEffect(() => {
+        if (user) ensureStarterGarden(user);
+    }, [user]);
 
     // Firebase is restoring the saved session; avoid flashing the login screen.
     if (initializing) {

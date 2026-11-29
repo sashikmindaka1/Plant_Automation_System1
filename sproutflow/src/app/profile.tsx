@@ -1,115 +1,202 @@
-import React from 'react';
-import { View, Text, Switch, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import {
+  View,
+  Text,
+  Switch,
+  StyleSheet,
+  TouchableOpacity,
+  Alert,
+  ActivityIndicator,
+} from 'react-native';
 import { router } from 'expo-router';
-import { signOut } from 'firebase/auth';
-
-import { auth } from '../api/firebaseConfig';
-import { useAuth } from '../auth/AuthProvider';
-import { DEFAULT_SETTINGS, updateSettings, useUserProfile, type UserSettings } from '../data/garden';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '../api/firebaseConfig';
 
 export default function Profile() {
-    const { user } = useAuth();
-    const profile = useUserProfile();
-    const settings = profile?.settings ?? DEFAULT_SETTINGS;
-    const isDarkMode = settings.darkMode;
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(true);
+  const [userId, setUserId] = useState<string | null>(auth.currentUser?.uid ?? null);
+  const [userEmail, setUserEmail] = useState<string>(auth.currentUser?.email ?? '');
+  const [loading, setLoading] = useState<boolean>(true);
+  const [loggingOut, setLoggingOut] = useState<boolean>(false);
 
-    // Settings are saved in Firestore (users/{uid}.settings) and come back through the live profile.
-    const setSetting = (key: keyof UserSettings, value: boolean) => {
-        if (!user) return;
-        updateSettings(user.uid, { [key]: value }).catch((error) =>
-            Alert.alert('Could not save the setting', error instanceof Error ? error.message : String(error))
-        );
-    };
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setUserId(null);
+        setUserEmail('');
+        setLoading(false);
+        return;
+      }
 
-    const handleLogout = async () => {
-        try {
-            // The root layout shows the login screen once the user is signed out.
-            await signOut(auth);
-        } catch (error) {
-            Alert.alert('Could not log out', error instanceof Error ? error.message : String(error));
+      setUserId(user.uid);
+      setUserEmail(user.email ?? '');
+
+      try {
+        setLoading(true);
+        const ref = doc(db, 'user_settings', user.uid);
+        const snap = await getDoc(ref);
+
+        if (snap.exists()) {
+          const data = snap.data();
+          setIsDarkMode(Boolean(data.darkMode));
+          setNotificationsEnabled(data.notificationsEnabled ?? true);
+        } else {
+          await setDoc(
+            ref,
+            {
+              email: (user.email ?? '').trim().toLowerCase(),
+              darkMode: false,
+              notificationsEnabled: true,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
         }
-    };
+      } catch (err: any) {
+        Alert.alert('Settings Error', err?.message || 'Failed to load profile settings.');
+      } finally {
+        setLoading(false);
+      }
+    });
 
-    const displayName = profile?.name || user?.displayName || 'SproutFlow user';
+    return unsub;
+  }, []);
 
-    return (
-        <View style={[styles.container, isDarkMode && styles.darkContainer]}>
-            <Text style={[styles.title, isDarkMode && styles.darkText]}>
-                User Profile & Settings
-            </Text>
+  const persistSetting = async (updates: {
+    darkMode?: boolean;
+    notificationsEnabled?: boolean;
+  }) => {
+    const activeUid = userId || auth.currentUser?.uid;
+    if (!activeUid) return;
 
-            <View style={[styles.accountCard, isDarkMode && styles.darkCard]}>
-                <Text style={[styles.accountName, isDarkMode && styles.darkText]}>{displayName}</Text>
-                <Text style={[styles.accountEmail, isDarkMode && styles.darkSubText]}>{user?.email ?? ''}</Text>
-            </View>
+    try {
+      await setDoc(
+        doc(db, 'user_settings', activeUid),
+        {
+          ...updates,
+          email: userEmail || auth.currentUser?.email || '',
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err: any) {
+      Alert.alert('Save Error', err?.message || 'Could not update setting.');
+    }
+  };
 
-            <View style={styles.settingRow}>
-                <Text style={[styles.settingText, isDarkMode && styles.darkSubText]}>
-                    Dark Mode
-                </Text>
-                <Switch value={isDarkMode} onValueChange={(v) => setSetting('darkMode', v)} />
-            </View>
+  const handleToggleDarkMode = async (value: boolean) => {
+    setIsDarkMode(value);
+    await persistSetting({ darkMode: value });
+  };
 
-            <View style={styles.settingRow}>
-                <Text style={[styles.settingText, isDarkMode && styles.darkSubText]}>
-                    Push Notifications
-                </Text>
-                <Switch
-                    value={settings.notifications}
-                    onValueChange={(v) => setSetting('notifications', v)}
-                />
-            </View>
+  const handleToggleNotifications = async (value: boolean) => {
+    setNotificationsEnabled(value);
+    await persistSetting({ notificationsEnabled: value });
+  };
 
-            <TouchableOpacity
-                style={styles.zonesButton}
-                onPress={() => router.push('/zones')}
-            >
-                <Text style={styles.zonesButtonText}>Manage Greenhouse Zones</Text>
-            </TouchableOpacity>
+  const handleLogout = async () => {
+    try {
+      setLoggingOut(true);
+      await signOut(auth);
+      router.replace('/auth' as any);
+    } catch (err: any) {
+      Alert.alert('Logout Failed', err?.message || 'Could not log out.');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
-            <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
-                <Text style={styles.logoutText}>Log Out</Text>
-            </TouchableOpacity>
+  return (
+    <View style={[styles.container, isDarkMode && styles.darkContainer]}>
+      <Text style={[styles.title, isDarkMode && styles.darkText]}>
+        User Profile & Settings
+      </Text>
+
+      {userEmail ? (
+        <Text style={[styles.emailText, isDarkMode && styles.darkSubText]}>
+          Signed in as: {userEmail}
+        </Text>
+      ) : null}
+
+      {loading ? (
+        <View style={styles.loaderBox}>
+          <ActivityIndicator size="large" color="#2e7d32" />
         </View>
-    );
+      ) : (
+        <>
+          <View style={styles.settingRow}>
+            <Text style={[styles.settingText, isDarkMode && styles.darkSubText]}>
+              Dark Mode
+            </Text>
+            <Switch value={isDarkMode} onValueChange={handleToggleDarkMode} />
+          </View>
+
+          <View style={styles.settingRow}>
+            <Text style={[styles.settingText, isDarkMode && styles.darkSubText]}>
+              Push Notifications
+            </Text>
+            <Switch
+              value={notificationsEnabled}
+              onValueChange={handleToggleNotifications}
+            />
+          </View>
+        </>
+      )}
+
+      <TouchableOpacity
+        style={styles.zonesButton}
+        onPress={() => router.push('/zones' as any)}
+      >
+        <Text style={styles.zonesButtonText}>Manage Greenhouse Zones</Text>
+      </TouchableOpacity>
+
+      <TouchableOpacity
+        style={[styles.logoutButton, loggingOut && styles.buttonDisabled]}
+        onPress={handleLogout}
+        disabled={loggingOut}
+      >
+        {loggingOut ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.logoutText}>Log Out</Text>
+        )}
+      </TouchableOpacity>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, padding: 20, paddingTop: 56, backgroundColor: '#fff' },
-    darkContainer: { backgroundColor: '#121212' },
-    title: { fontSize: 24, fontWeight: 'bold', marginBottom: 20, color: '#333' },
-    darkText: { color: '#FFFFFF' },
-    accountCard: {
-        backgroundColor: '#e8f5e9',
-        borderRadius: 12,
-        padding: 16,
-        marginBottom: 24,
-    },
-    darkCard: { backgroundColor: '#1E2A22' },
-    accountName: { fontSize: 18, fontWeight: 'bold', color: '#1b5e34' },
-    accountEmail: { fontSize: 14, color: '#555', marginTop: 4 },
-    settingRow: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: 25,
-    },
-    settingText: { fontSize: 18, color: '#444' },
-    darkSubText: { color: '#E2E8F0' },
-    zonesButton: {
-        marginTop: 10,
-        backgroundColor: '#2e7d32',
-        padding: 15,
-        borderRadius: 10,
-        alignItems: 'center',
-    },
-    zonesButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-    logoutButton: {
-        marginTop: 16,
-        backgroundColor: '#d32f2f',
-        padding: 15,
-        borderRadius: 10,
-        alignItems: 'center',
-    },
-    logoutText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  container: { flex: 1, padding: 20, backgroundColor: '#fff' },
+  darkContainer: { backgroundColor: '#121212' },
+  title: { fontSize: 24, fontWeight: 'bold', marginBottom: 8, color: '#333' },
+  darkText: { color: '#FFFFFF' },
+  emailText: { fontSize: 13, color: '#666', marginBottom: 24 },
+  settingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 25,
+  },
+  settingText: { fontSize: 18, color: '#444' },
+  darkSubText: { color: '#E2E8F0' },
+  loaderBox: { paddingVertical: 30, alignItems: 'center' },
+  zonesButton: {
+    marginTop: 10,
+    backgroundColor: '#2e7d32',
+    padding: 15,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  zonesButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  logoutButton: {
+    marginTop: 16,
+    backgroundColor: '#d32f2f',
+    padding: 15,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  buttonDisabled: { opacity: 0.7 },
+  logoutText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
 });

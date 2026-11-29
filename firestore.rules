@@ -2,7 +2,9 @@ rules_version = '2';
 
 // SproutFlow Firestore security rules.
 // Every user only reads and writes their own data:
-//   users/{uid}/...                        owner only (profile, settings, zones, plants)
+//   user_settings/{uid}                    owner only (Module 1 profile + settings)
+//   zones (userId)                         owner only (Module 1)
+//   users/{uid}/plants                     owner only (plant twins)
 //   team collections with an `ownerId`     owner only
 // Deploy: Firebase Console → Firestore Database → Rules (paste and Publish),
 // or `npx firebase-tools deploy --only firestore:rules` from the repository root.
@@ -27,7 +29,21 @@ service cloud.firestore {
       return signedIn() && request.resource.data.ownerId == request.auth.uid;
     }
 
-    // Profile + settings, zones and plant twins.
+    // Module 1: profile and settings.
+    match /user_settings/{uid} {
+      allow read, write: if isUser(uid);
+    }
+
+    // Module 1: greenhouse zones, one doc per zone with `userId`.
+    match /zones/{id} {
+      allow read, delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    // Plant twins (users/{uid}/plants).
     match /users/{uid} {
       allow read, write: if isUser(uid);
 

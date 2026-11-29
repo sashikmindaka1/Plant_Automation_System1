@@ -1,8 +1,8 @@
 // Firestore data shared by every module.
 //
 // Per user (only the owner reads/writes):
-//   users/{uid}                 profile + settings
-//   users/{uid}/zones/{id}      greenhouse zones (Module 1)
+//   user_settings/{uid}         profile + settings (Module 1: fullName, email, darkMode, notificationsEnabled)
+//   zones/{id}                  greenhouse zones with `userId` (Module 1)
 //   users/{uid}/plants/{id}     plant twins (Module 3); the doc id is the plantId used everywhere else
 // Team collections (shared Mock Telemetry contract), each doc carries `ownerId`:
 //   mock_sensor_state/{plantId} latest telemetry of a plant (Module 4 writes, Modules 5–8 read)
@@ -12,13 +12,16 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
+  where,
   writeBatch,
   type Firestore,
 } from 'firebase/firestore';
@@ -56,10 +59,11 @@ export type SensorState = {
   updatedAt: string;
 };
 
+/** Fields of user_settings/{uid}; darkMode and notificationsEnabled are Module 1's, autoWatering is Home's. */
 export type UserSettings = {
   autoWatering: boolean;
   darkMode: boolean;
-  notifications: boolean;
+  notificationsEnabled: boolean;
 };
 
 export type UserProfile = {
@@ -68,13 +72,23 @@ export type UserProfile = {
   settings: UserSettings;
 };
 
-export const DEFAULT_SETTINGS: UserSettings = { autoWatering: true, darkMode: false, notifications: true };
+export const DEFAULT_SETTINGS: UserSettings = { autoWatering: true, darkMode: false, notificationsEnabled: true };
 
 export const SENSOR_STATE = 'mock_sensor_state';
 
-const userRef = (uid: string) => doc(db, 'users', uid);
-const zonesCol = (uid: string) => collection(db, 'users', uid, 'zones');
+/** Module 1 collections. */
+const ZONES = 'zones';
+const settingsRef = (uid: string) => doc(db, 'user_settings', uid);
 const plantsCol = (uid: string) => collection(db, 'users', uid, 'plants');
+
+/** Firestore Timestamp, ISO string or nothing → milliseconds (for sorting). */
+function toMillis(v: unknown): number {
+  if (v && typeof (v as { toMillis?: () => number }).toMillis === 'function') {
+    return (v as { toMillis: () => number }).toMillis();
+  }
+  const t = typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isFinite(t) ? t : 0;
+}
 
 const nowIso = () => new Date().toISOString();
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
@@ -113,33 +127,52 @@ const STARTER_PLANTS: (Omit<GardenPlant, 'id'> & { key: string; telemetry: Telem
   },
 ];
 
-/**
- * Creates users/{uid} with default settings and a starter garden (2 zones, 3 plant twins with their
- * first sensor reading) the first time a user signs in. Does nothing if the profile already exists.
- * Starter ids are fixed per user, so running it twice never duplicates anything.
- */
-export async function ensureUserProfile(user: User, name?: string): Promise<void> {
-  const ref = userRef(user.uid);
-  const snap = await getDoc(ref);
-  if (snap.exists()) return;
+const starterChecked = new Set<string>();
 
-  const at = nowIso();
-  const batch = writeBatch(db);
-  batch.set(ref, {
-    name: name?.trim() || user.displayName || '',
-    email: user.email ?? '',
-    createdAt: at,
-    settings: DEFAULT_SETTINGS,
-  });
-  for (const { key, ...zone } of STARTER_ZONES) {
-    batch.set(doc(zonesCol(user.uid), key), { ...zone, createdAt: at });
+/**
+ * The first time a user signs in: a starter garden (2 zones if they have none, 3 plant twins with
+ * their first sensor reading) and `autoWatering` in user_settings/{uid}. Marked with
+ * `starterGardenAt`, so it runs once per account. Plant ids are fixed per user, so a repeat run
+ * never duplicates anything.
+ */
+export async function ensureStarterGarden(user: User): Promise<void> {
+  if (starterChecked.has(user.uid)) return;
+  starterChecked.add(user.uid);
+  try {
+    const settings = await getDoc(settingsRef(user.uid));
+    if (settings.data()?.starterGardenAt) return;
+    const existingZones = await getDocs(
+      query(collection(db, ZONES), where('userId', '==', user.uid), limit(1)),
+    );
+
+    const at = nowIso();
+    const batch = writeBatch(db);
+    // merge: Module 1's sign-up writes fullName/darkMode/notificationsEnabled to the same doc.
+    batch.set(
+      settingsRef(user.uid),
+      {
+        email: (user.email ?? '').trim().toLowerCase(),
+        autoWatering: settings.data()?.autoWatering ?? DEFAULT_SETTINGS.autoWatering,
+        starterGardenAt: at,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    if (existingZones.empty) {
+      for (const { key: _key, ...zone } of STARTER_ZONES) {
+        batch.set(doc(collection(db, ZONES)), { ...zone, userId: user.uid, createdAt: serverTimestamp() });
+      }
+    }
+    for (const { key, telemetry, ...plant } of STARTER_PLANTS) {
+      const plantId = `${user.uid}_${key}`;
+      batch.set(doc(plantsCol(user.uid), plantId), { ...plant, createdAt: at });
+      addTelemetryWrites(batch, db, user.uid, { id: plantId, name: plant.name }, telemetry, at);
+    }
+    await batch.commit();
+  } catch (error) {
+    starterChecked.delete(user.uid);
+    console.warn('[Firebase] Starter garden not created:', error instanceof Error ? error.message : error);
   }
-  for (const { key, telemetry, ...plant } of STARTER_PLANTS) {
-    const plantId = `${user.uid}_${key}`;
-    batch.set(doc(plantsCol(user.uid), plantId), { ...plant, createdAt: at });
-    addTelemetryWrites(batch, db, user.uid, { id: plantId, name: plant.name }, telemetry, at);
-  }
-  await batch.commit();
 }
 
 /* ---------------- Live hooks ---------------- */
@@ -167,9 +200,43 @@ function useCollection<T>(uid: string, col: (uid: string) => ReturnType<typeof c
   return { items, loading };
 }
 
+/** The user's zones from Module 1's `zones` collection, oldest first. */
 export function useZones() {
-  const { items, loading } = useCollection<Zone>(useUid(), zonesCol, 'Zones');
-  return { zones: items, loading };
+  const uid = useUid();
+  const [zones, setZones] = useState<Zone[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!uid) return undefined;
+    setLoading(true);
+    return onSnapshot(
+      query(collection(db, ZONES), where('userId', '==', uid)),
+      (snap) => {
+        const list = snap.docs.map((d) => {
+          const v = d.data();
+          return {
+            zone: {
+              id: d.id,
+              name: String(v.name ?? 'Unnamed Zone'),
+              zoneType: (v.zoneType === 'Outdoor' ? 'Outdoor' : 'Indoor') as ZoneType,
+              temp: String(v.temp ?? ''),
+              humidity: String(v.humidity ?? ''),
+            },
+            created: toMillis(v.createdAt),
+          };
+        });
+        list.sort((a, b) => a.created - b.created);
+        setZones(list.map((x) => x.zone));
+        setLoading(false);
+      },
+      (error) => {
+        console.warn('[Firebase] Zones unavailable:', error.message);
+        setLoading(false);
+      },
+    );
+  }, [uid]);
+
+  return { zones, loading };
 }
 
 export function usePlants() {
@@ -184,13 +251,17 @@ export function useUserProfile(): UserProfile | null {
   useEffect(() => {
     if (!uid) return undefined;
     return onSnapshot(
-      userRef(uid),
+      settingsRef(uid),
       (snap) => {
-        const v = (snap.data() ?? {}) as Partial<UserProfile>;
+        const v = snap.data() ?? {};
         setProfile({
-          name: v.name ?? '',
-          email: v.email ?? '',
-          settings: { ...DEFAULT_SETTINGS, ...(v.settings ?? {}) },
+          name: String(v.fullName ?? ''),
+          email: String(v.email ?? ''),
+          settings: {
+            autoWatering: v.autoWatering ?? DEFAULT_SETTINGS.autoWatering,
+            darkMode: v.darkMode ?? DEFAULT_SETTINGS.darkMode,
+            notificationsEnabled: v.notificationsEnabled ?? DEFAULT_SETTINGS.notificationsEnabled,
+          },
         });
       },
       (error) => console.warn('[Firebase] Profile unavailable:', error.message),
@@ -233,16 +304,9 @@ export function useSensorStates(plantIds: string[]): Record<string, SensorState>
 
 /* ---------------- Writes ---------------- */
 
+/** Saves settings in user_settings/{uid} (same doc Module 1's Profile screen uses). */
 export async function updateSettings(uid: string, patch: Partial<UserSettings>) {
-  await setDoc(userRef(uid), { settings: patch }, { merge: true });
-}
-
-export async function addZone(uid: string, zone: Omit<Zone, 'id'>) {
-  await setDoc(doc(zonesCol(uid)), { ...zone, createdAt: nowIso() });
-}
-
-export async function deleteZone(uid: string, zoneId: string) {
-  await deleteDoc(doc(zonesCol(uid), zoneId));
+  await setDoc(settingsRef(uid), { ...patch, updatedAt: serverTimestamp() }, { merge: true });
 }
 
 /** Adds a plant twin and its first sensor reading (the virtual sensor starts with these values). */
