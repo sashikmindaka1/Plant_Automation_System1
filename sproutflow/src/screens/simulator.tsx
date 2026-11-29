@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { 
   StyleSheet, 
   Text, 
@@ -9,19 +9,128 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Slider from '@react-native-community/slider'; 
+
+import { useUid } from '../auth/AuthProvider';
+import {
+  addNotification,
+  publishTelemetry,
+  usePlants,
+  useSensorStates,
+  type GardenPlant,
+  type SensorState,
+  type Telemetry,
+} from '../data/garden';
+
+/** Used until a plant has its first reading in Firestore. */
+const DEFAULT_TELEMETRY: Telemetry = {
+  soilMoisturePercent: 48,
+  temperatureCelsius: 24,
+  humidityPercent: 65,
+  lightLux: 550,
+  waterTankLevelPercent: 75,
+};
+
+/** How often the mock engine sends a new reading for every plant (ms). */
+const ENGINE_TICK_MS = 30000;
+const MOISTURE_ALERT_BELOW = 25;
+const TANK_ALERT_BELOW = 15;
+
+/** One engine tick: soil dries a little (faster in the afternoon), air values drift. */
+function drift(t: Telemetry): Telemetry {
+  const hour = new Date().getHours();
+  const day = hour >= 7 && hour <= 18;
+  const dry = 1 + Math.random() + (hour >= 11 && hour <= 16 ? 0.8 : 0);
+  return {
+    soilMoisturePercent: Math.max(5, t.soilMoisturePercent - dry),
+    temperatureCelsius: t.temperatureCelsius + (Math.random() - 0.5) * 0.6,
+    humidityPercent: Math.min(98, Math.max(20, t.humidityPercent + (Math.random() - 0.5) * 3)),
+    lightLux: day ? 600 + Math.random() * 500 : Math.random() * 40,
+    waterTankLevelPercent: t.waterTankLevelPercent,
+  };
+}
 
 export default function MockSimulatorScreen() {
+  // Readings are written to Firestore (mock_sensor_state + sensor_reading_history),
+  // so Home, Garden, Auto Watering, Symptom Checker and Analytics all see them.
+  const uid = useUid();
+  const { plants } = usePlants();
+  const states = useSensorStates(plants.map((p) => p.id));
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [engineOn, setEngineOn] = useState(true);
+  const [lastSync, setLastSync] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
   // State variables for Demo overrides
   const [isOverrideEnabled, setIsOverrideEnabled] = useState(true);
-  const [soilMoisture, setSoilMoisture] = useState(48);
-  const [waterTank, setWaterTank] = useState(75);
-  const [temperature, setTemperature] = useState(24);
-  const [light, setLight] = useState(550);
 
   // Switches for simulated Alerts
   const [soilMoistureAlert, setSoilMoistureAlert] = useState(true);
   const [waterTankAlert, setWaterTankAlert] = useState(true);
+
+  const plant = plants.find((p) => p.id === selectedId) ?? plants[0] ?? null;
+  const current = (plant && states[plant.id]?.telemetry) || DEFAULT_TELEMETRY;
+  const soilMoisture = Math.round(current.soilMoisturePercent);
+  const waterTank = Math.round(current.waterTankLevelPercent);
+  const temperature = Math.round(current.temperatureCelsius);
+  const light = Math.round(current.lightLux);
+
+  // Latest values for the engine timer, without restarting it on every reading.
+  const latest = useRef<{ plants: GardenPlant[]; states: Record<string, SensorState>; alerts: { soil: boolean; tank: boolean } }>({
+    plants: [],
+    states: {},
+    alerts: { soil: true, tank: true },
+  });
+  useEffect(() => {
+    latest.current = { plants, states, alerts: { soil: soilMoistureAlert, tank: waterTankAlert } };
+  });
+
+  const publish = async (p: GardenPlant, prev: Telemetry, next: Telemetry, alerts = latest.current.alerts) => {
+    try {
+      await publishTelemetry(uid, { id: p.id, name: p.name }, next);
+      // Alerts for Module 6, only when a value crosses its threshold.
+      if (alerts.soil && prev.soilMoisturePercent >= MOISTURE_ALERT_BELOW && next.soilMoisturePercent < MOISTURE_ALERT_BELOW) {
+        await addNotification(uid, {
+          title: 'Critically Dry Soil',
+          subtitle: p.name,
+          detail: `Soil moisture dropped to ${Math.round(next.soilMoisturePercent)}%.`,
+          severity: 'critical',
+          action: 'Water Now',
+        });
+      }
+      if (alerts.tank && prev.waterTankLevelPercent >= TANK_ALERT_BELOW && next.waterTankLevelPercent < TANK_ALERT_BELOW) {
+        await addNotification(uid, {
+          title: 'Water Tank Low',
+          subtitle: p.name,
+          detail: `Tank level dropped to ${Math.round(next.waterTankLevelPercent)}%, below your ${TANK_ALERT_BELOW}% warning threshold. Refill required for auto-watering.`,
+          severity: 'warning',
+          action: 'Refill Tank',
+        });
+      }
+      setLastSync(new Date().toLocaleTimeString());
+      setSyncError(null);
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  // Mock engine: a new reading for every plant each tick while this screen is open.
+  useEffect(() => {
+    if (!engineOn || !uid) return undefined;
+    const timer = setInterval(() => {
+      const { plants: list, states: map } = latest.current;
+      for (const p of list) {
+        const prev = map[p.id]?.telemetry;
+        if (prev) publish(p, prev, drift(prev));
+      }
+    }, ENGINE_TICK_MS);
+    return () => clearInterval(timer);
+  }, [engineOn, uid]);
+
+  /** Demo override slider tap: sets a new value for the selected plant. */
+  const override = (patch: Partial<Telemetry>) => {
+    if (!plant || !isOverrideEnabled) return;
+    publish(plant, current, { ...current, ...patch });
+  };
 
   return (
     <SafeAreaView style={styles.container}>
@@ -36,13 +145,43 @@ export default function MockSimulatorScreen() {
         {/* STATUS BAR */}
         <View style={styles.statusBar}>
           <View style={styles.statusLeft}>
-            <View style={styles.activeDot} />
-            <Text style={styles.statusText}>MOCK ENGINE: ACTIVE</Text>
+            <View style={[styles.activeDot, !engineOn && styles.pausedDot]} />
+            <Text style={[styles.statusText, !engineOn && styles.pausedText]}>
+              {engineOn ? 'MOCK ENGINE: ACTIVE' : 'MOCK ENGINE: PAUSED'}
+            </Text>
           </View>
-          <TouchableOpacity style={styles.disableButton}>
-            <Text style={styles.disableButtonText}>DISABLE ALL</Text>
+          <TouchableOpacity
+            style={[styles.disableButton, !engineOn && styles.enableButton]}
+            onPress={() => setEngineOn((on) => !on)}
+          >
+            <Text style={styles.disableButtonText}>{engineOn ? 'DISABLE ALL' : 'ENABLE'}</Text>
           </TouchableOpacity>
         </View>
+
+        {/* PLANT PICKER + FIREBASE SYNC STATUS */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.plantChips}>
+          {plants.map((p) => {
+            const on = p.id === plant?.id;
+            return (
+              <TouchableOpacity
+                key={p.id}
+                onPress={() => setSelectedId(p.id)}
+                style={[styles.plantChip, on && styles.plantChipOn]}
+              >
+                <Text style={[styles.plantChipText, on && styles.plantChipTextOn]}>{p.name}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+        <Text style={[styles.syncText, syncError && styles.syncError]}>
+          {syncError
+            ? `Firebase sync failed: ${syncError}`
+            : lastSync
+            ? `Synced to Firebase at ${lastSync}`
+            : plants.length === 0
+            ? 'Add a plant in My Garden to start the virtual sensors.'
+            : `Sending a reading every ${ENGINE_TICK_MS / 1000}s while the engine is active.`}
+        </Text>
 
         {/* SECTION 1: TELEMETRY ENGINE (Round Gauges Card) */}
         <View style={styles.card}>
@@ -131,6 +270,7 @@ export default function MockSimulatorScreen() {
               <Text style={styles.sliderLabel}>SOIL MOISTURE (DEMO)</Text>
               <Switch 
                 value={isOverrideEnabled} 
+                onValueChange={setIsOverrideEnabled}
                 trackColor={{ false: '#222', true: '#00ff87' }}
                 thumbColor={'#fff'}
               />
@@ -141,7 +281,7 @@ export default function MockSimulatorScreen() {
                 <View style={[styles.sliderProgress, { width: `${soilMoisture}%`, backgroundColor: '#00ff87' }]} />
                 <TouchableOpacity 
                   style={[styles.sliderThumb, { left: `${soilMoisture - 5}%` }]} 
-                  onPress={() => setSoilMoisture(prev => (prev < 90 ? prev + 10 : 20))}
+                  onPress={() => override({ soilMoisturePercent: soilMoisture < 90 ? soilMoisture + 10 : 20 })}
                 />
               </View>
             </View>
@@ -153,6 +293,7 @@ export default function MockSimulatorScreen() {
               <Text style={styles.sliderLabel}>WATER TANK (DEMO)</Text>
               <Switch 
                 value={isOverrideEnabled} 
+                onValueChange={setIsOverrideEnabled}
                 trackColor={{ false: '#222', true: '#00ff87' }}
                 thumbColor={'#fff'}
               />
@@ -162,7 +303,7 @@ export default function MockSimulatorScreen() {
                 <View style={[styles.sliderProgress, { width: `${waterTank}%`, backgroundColor: '#00ff87' }]} />
                 <TouchableOpacity 
                   style={[styles.sliderThumb, { left: `${waterTank - 5}%` }]} 
-                  onPress={() => setWaterTank(prev => (prev < 90 ? prev + 10 : 30))}
+                  onPress={() => override({ waterTankLevelPercent: waterTank < 90 ? waterTank + 10 : 10 })}
                 />
               </View>
             </View>
@@ -259,6 +400,47 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: '#00ff87',
     fontWeight: '800',
+  },
+  pausedDot: {
+    backgroundColor: '#FFD54F',
+  },
+  pausedText: {
+    color: '#FFD54F',
+  },
+  enableButton: {
+    backgroundColor: '#1B8F4E',
+  },
+  plantChips: {
+    gap: 8,
+    paddingBottom: 6,
+  },
+  plantChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#1B5E34',
+    backgroundColor: 'rgba(255,255,255,0.5)',
+  },
+  plantChipOn: {
+    backgroundColor: '#1B5E34',
+  },
+  plantChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1B5E34',
+  },
+  plantChipTextOn: {
+    color: '#FFFFFF',
+  },
+  syncText: {
+    fontSize: 11,
+    color: '#1E3A27',
+    fontWeight: '600',
+    marginBottom: 12,
+  },
+  syncError: {
+    color: '#B91C1C',
   },
   disableButton: {
     backgroundColor: '#FF5252',

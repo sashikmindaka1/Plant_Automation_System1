@@ -7,45 +7,60 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { router } from 'expo-router';
 
-interface Zone {
-  id: string;
-  name: string;
-  zoneType: 'Indoor' | 'Outdoor';
-  temp: string;
-  humidity: string;
-}
-
-const INITIAL_ZONES: Zone[] = [
-  { id: '1', name: 'Indoor Balcony', zoneType: 'Indoor', temp: '26°C', humidity: '60%' },
-  { id: '2', name: 'Backyard Garden', zoneType: 'Outdoor', temp: '30°C', humidity: '70%' },
-];
+import { useUid } from '../auth/AuthProvider';
+import { addZone, deleteZone, useZones, type Zone, type ZoneType } from '../data/garden';
 
 export default function Zones() {
-  const [zones, setZones] = useState<Zone[]>(INITIAL_ZONES);
+  // Zones live in Firestore: users/{uid}/zones (kept live with onSnapshot).
+  const uid = useUid();
+  const { zones, loading } = useZones();
   const [zoneName, setZoneName] = useState<string>('');
-  const [zoneType, setZoneType] = useState<'Indoor' | 'Outdoor'>('Indoor');
+  const [zoneType, setZoneType] = useState<ZoneType>('Indoor');
+  const [saving, setSaving] = useState(false);
 
-  const handleAddZone = () => {
+  const handleAddZone = async () => {
     const trimmed = zoneName.trim();
     if (!trimmed) {
       Alert.alert('Zone Name Required', 'Please enter a zone name (e.g., Living Room).');
       return;
     }
+    if (zones.some((z) => z.name.toLowerCase() === trimmed.toLowerCase())) {
+      Alert.alert('Zone Exists', `You already have a zone called "${trimmed}".`);
+      return;
+    }
 
-    const newZone: Zone = {
-      id: Date.now().toString(),
-      name: trimmed,
-      zoneType,
-      temp: zoneType === 'Indoor' ? '26°C' : '30°C',
-      humidity: zoneType === 'Indoor' ? '60%' : '70%',
-    };
+    setSaving(true);
+    try {
+      await addZone(uid, {
+        name: trimmed,
+        zoneType,
+        temp: zoneType === 'Indoor' ? '26°C' : '30°C',
+        humidity: zoneType === 'Indoor' ? '60%' : '70%',
+      });
+      setZoneName('');
+    } catch (error) {
+      Alert.alert('Could not save the zone', error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  };
 
-    setZones((prev) => [...prev, newZone]);
-    setZoneName('');
-    // TODO: Connect to POST /api/zones
+  const handleDeleteZone = (zone: Zone) => {
+    Alert.alert('Delete zone?', `"${zone.name}" will be removed.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () =>
+          deleteZone(uid, zone.id).catch((error) =>
+            Alert.alert('Could not delete the zone', error instanceof Error ? error.message : String(error))
+          ),
+      },
+    ]);
   };
 
   return (
@@ -71,25 +86,46 @@ export default function Zones() {
         </TouchableOpacity>
       </View>
 
-      <TouchableOpacity style={styles.addButton} onPress={handleAddZone}>
-        <Text style={styles.addButtonText}>+ Add New Zone</Text>
+      <TouchableOpacity
+        style={[styles.addButton, saving && styles.addButtonBusy]}
+        onPress={handleAddZone}
+        disabled={saving}
+      >
+        {saving ? (
+          <ActivityIndicator color="#fff" />
+        ) : (
+          <Text style={styles.addButtonText}>+ Add New Zone</Text>
+        )}
       </TouchableOpacity>
 
       <FlatList
         style={styles.list}
         data={zones}
         keyExtractor={(item) => item.id}
+        ListEmptyComponent={
+          loading ? (
+            <ActivityIndicator color="#2e7d32" style={styles.empty} />
+          ) : (
+            <Text style={styles.emptyText}>No zones yet. Add your first zone above.</Text>
+          )
+        }
         renderItem={({ item }) => (
-          <View style={styles.card}>
+          <TouchableOpacity
+            style={styles.card}
+            onLongPress={() => handleDeleteZone(item)}
+            activeOpacity={0.8}
+            accessibilityHint="Long press to delete this zone"
+          >
             <Text style={styles.cardTitle}>
               {item.name} ({item.zoneType})
             </Text>
             <Text style={styles.cardDetails}>
               Default Temp: {item.temp} | Humidity: {item.humidity}
             </Text>
-          </View>
+          </TouchableOpacity>
         )}
       />
+      {zones.length > 0 && <Text style={styles.hint}>Long press a zone to delete it.</Text>}
 
       <TouchableOpacity
         style={styles.profileButton}
@@ -102,7 +138,7 @@ export default function Zones() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, padding: 20, backgroundColor: '#fff' },
+  container: { flex: 1, padding: 20, paddingTop: 56, backgroundColor: '#fff' },
   title: { fontSize: 24, fontWeight: 'bold', color: '#333' },
   subtitle: { fontSize: 13, color: '#666', marginTop: 4, marginBottom: 16 },
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
@@ -131,6 +167,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   addButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  addButtonBusy: { opacity: 0.7 },
+  empty: { marginTop: 24 },
+  emptyText: { textAlign: 'center', color: '#666', marginTop: 24 },
+  hint: { textAlign: 'center', color: '#888', fontSize: 12, marginBottom: 6 },
   list: { marginTop: 18 },
   card: {
     backgroundColor: '#e8f5e9',

@@ -28,7 +28,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow SproutFlow to use the camera to scan plant QR codes."
+          "cameraPermission": "Allow SproutFlow to use the camera to scan plant QR codes and take photos of your plants."
         }
       ],
       [

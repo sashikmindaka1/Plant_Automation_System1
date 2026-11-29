@@ -15,6 +15,9 @@ import {
   View,
 } from 'react-native';
 
+import { useUid } from '../auth/AuthProvider';
+import { usePlants, useSensorStates, waterPlant } from '../data/garden';
+
 type PumpMode = 'manual' | 'automatic';
 
 interface WateringRule {
@@ -220,7 +223,23 @@ function PlantChoices({
 
 export default function AutoWateringScreen() {
   const router = useRouter();
-  const [plants, setPlants] = useState<PlantOption[]>(INITIAL_PLANTS);
+  // Plants come from Module 3 (users/{uid}/plants) and their moisture from the live sensor state.
+  // INITIAL_PLANTS is only shown until the user's plants have loaded.
+  const uid = useUid();
+  const { plants: gardenPlants } = usePlants();
+  const sensorStates = useSensorStates(gardenPlants.map((p) => p.id));
+  const plants = useMemo<PlantOption[]>(
+    () =>
+      gardenPlants.length > 0
+        ? gardenPlants.map((p) => ({
+            id: p.id,
+            name: p.name,
+            zone: p.zone,
+            moisture: Math.round(sensorStates[p.id]?.telemetry.soilMoisturePercent ?? 50),
+          }))
+        : INITIAL_PLANTS,
+    [gardenPlants, sensorStates],
+  );
   const [plantMoisture, setPlantMoisture] = useState<Record<string, number>>(
     Object.fromEntries(INITIAL_PLANTS.map((plant) => [plant.id, plant.moisture])),
   );
@@ -295,7 +314,7 @@ export default function AutoWateringScreen() {
       const fs = await import('firebase/firestore');
       const { db } = await import('../api/firebaseConfig');
       const { id, ...data } = schedule;
-      await fs.setDoc(fs.doc(db, 'watering_schedules', id), data);
+      await fs.setDoc(fs.doc(db, 'watering_schedules', id), { ...data, ownerId: uid });
     } catch (error) {
       console.warn('[Auto watering] Schedule sync failed:', error);
       showNotice('Schedule saved in this session, but could not sync to Firestore.');
@@ -314,13 +333,26 @@ export default function AutoWateringScreen() {
     }
   };
 
-  const syncWateringLog = async (plantId: string, litersUsed: number, mode: PumpMode) => {
+  const syncWateringLog = async (plantId: string, litersUsed: number, mode: PumpMode, finalMoisture: number) => {
     if (!FIREBASE_CONFIGURED) return;
     try {
+      const plant = gardenPlants.find((p) => p.id === plantId);
+      const state = sensorStates[plantId];
+      if (plant && state) {
+        // Real plant: update its live sensor state too, so Home, Garden and Analytics see the run.
+        await waterPlant(uid, { id: plant.id, name: plant.name }, state.telemetry, {
+          trigger: mode === 'automatic' ? 'auto' : 'manual',
+          targetMoisture: finalMoisture,
+          liters: litersUsed,
+          tankUse: (litersUsed / TANK_CAPACITY_LITERS) * 100,
+        });
+        return;
+      }
       const fs = await import('firebase/firestore');
       const { db } = await import('../api/firebaseConfig');
       await fs.addDoc(fs.collection(db, 'watering_logs'), {
         plantId,
+        ownerId: uid,
         wateredAt: new Date().toISOString(),
         litersUsed: Math.round(litersUsed * 1000) / 1000,
         trigger: mode === 'automatic' ? 'auto' : 'manual',
@@ -332,17 +364,20 @@ export default function AutoWateringScreen() {
   };
 
   useEffect(() => {
-    if (!FIREBASE_CONFIGURED) return undefined;
+    if (!FIREBASE_CONFIGURED || !uid) return undefined;
     let active = true;
     const loadSchedules = async () => {
       try {
         const fs = await import('firebase/firestore');
         const { db } = await import('../api/firebaseConfig');
-        const snapshot = await fs.getDocs(fs.collection(db, 'watering_schedules'));
+        // Only this user's schedules.
+        const snapshot = await fs.getDocs(
+          fs.query(fs.collection(db, 'watering_schedules'), fs.where('ownerId', '==', uid)),
+        );
         const loaded = snapshot.docs
           .map((document) => isValidScheduleDocument(document.id, document.data()))
           .filter((item): item is WateringSchedule => item !== null);
-        if (active && loaded.length > 0) setSchedules(loaded);
+        if (active) setSchedules(loaded);
       } catch (error) {
         console.warn('[Auto watering] Schedule load failed:', error);
         if (active) showNotice('Firestore is unavailable. Schedules are running locally.');
@@ -352,10 +387,30 @@ export default function AutoWateringScreen() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [uid]);
+
+  // Live moisture from Firestore, except for the plant the pump is watering right now.
+  useEffect(() => {
+    setPlantMoisture((current) => {
+      const next = { ...current };
+      for (const [id, state] of Object.entries(sensorStates)) {
+        if (pump.running && id === rule.plantId) continue;
+        next[id] = state.telemetry.soilMoisturePercent;
+      }
+      return next;
+    });
+  }, [sensorStates]);
+
+  // Keep the selected plant valid once the user's plants have loaded.
+  useEffect(() => {
+    if (plants.length > 0 && !plants.some((p) => p.id === rule.plantId)) {
+      setRule((current) => ({ ...current, plantId: plants[0].id }));
+    }
+  }, [plants, rule.plantId]);
 
   useEffect(() => {
-    if (!pump.running) {
+    // Local drying only for plants without a virtual sensor; the Telemetry engine dries real ones.
+    if (!pump.running && !sensorStates[rule.plantId]) {
       const decayTimer = setInterval(() => {
         const nextMoisture = Math.max(0, moistureRef.current - 1);
         moistureRef.current = nextMoisture;
@@ -364,7 +419,7 @@ export default function AutoWateringScreen() {
       return () => clearInterval(decayTimer);
     }
     return undefined;
-  }, [pump.running, rule.plantId]);
+  }, [pump.running, rule.plantId, sensorStates]);
 
   const stopPump = (completed = false, notification?: string) => {
     if (!pump.running) return;
@@ -376,7 +431,7 @@ export default function AutoWateringScreen() {
     const message = completed ? 'Automatic watering finished.' : 'Virtual pump stopped.';
     addActivity(completed ? 'Automatic watering complete' : 'Pump stopped', `${targetName} · ${used.toFixed(2)} L used`);
     showNotice(notification ?? message);
-    if (used > 0) void syncWateringLog(rule.plantId, used, mode);
+    if (used > 0) void syncWateringLog(rule.plantId, used, mode, moistureRef.current);
   };
 
   const startPump = (mode: PumpMode) => {

@@ -13,6 +13,7 @@ import { loadAnalyticsDataset } from '../analytics/analyticsData';
 import { endOfDayDaysAgo, summarize, waterByWeekday, type WaterBar } from '../analytics/analyticsMath';
 import { AnalyticsColors as C, cardShadow, DEFAULT_MOISTURE_RANGE as RANGE } from '../analytics/config';
 import type { AnalyticsDataset } from '../analytics/types';
+import { useUid } from '../auth/AuthProvider';
 import BarChart from '../components/analytics/BarChart';
 import DropdownPill, { type PillOption } from '../components/analytics/DropdownPill';
 import ExportReportSheet, { type ExportMode } from '../components/analytics/ExportReportSheet';
@@ -37,6 +38,7 @@ const OVERLAP = 56;
 export default function AnalyticsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const uid = useUid();
   const [data, setData] = useState<AnalyticsDataset | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -45,8 +47,8 @@ export default function AnalyticsScreen() {
   const [exportMode, setExportMode] = useState<ExportMode | null>(null);
 
   const load = useCallback(async () => {
-    setData(await loadAnalyticsDataset(new Date()));
-  }, []);
+    setData(await loadAnalyticsDataset(new Date(), uid));
+  }, [uid]);
 
   useEffect(() => {
     load().finally(() => setLoading(false));
