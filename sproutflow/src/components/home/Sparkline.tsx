@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { LayoutChangeEvent, View } from 'react-native';
-import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 
 import { smoothPath } from '../analytics/chartScale';
 
@@ -52,6 +52,12 @@ export default function Sparkline({ values, color, height = 48 }: Props) {
           </Defs>
           <Path d={area} fill="url(#homeSparkFill)" />
           <Path d={line} stroke={color} strokeWidth={2.2} fill="none" strokeLinecap="round" />
+        </Svg>
+      )}
+      {/* Only one day of data so far: no line yet, so show that day as a dot. */}
+      {width > 0 && points.length === 1 && (
+        <Svg width={width} height={height}>
+          <Circle cx={points[0].x} cy={height / 2} r={5} fill={color} stroke="#FFFFFF" strokeWidth={2} />
         </Svg>
       )}
     </View>

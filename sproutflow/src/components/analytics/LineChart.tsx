@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, View } from 'react-native';
-import Svg, { Defs, G, Line, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, Defs, G, Line, LinearGradient, Path, Stop, Text as SvgText } from 'react-native-svg';
 
 import { AnalyticsColors as C } from '../../analytics/config';
 import { fmtTick, labelStride, niceTicks, smoothPath } from './chartScale';
@@ -58,7 +58,10 @@ export default function LineChart({ labels, series, height = 180, chartId, acces
     };
     pts.forEach((p) => (p ? run.push(p) : flush()));
     flush();
-    return { s, line: smoothPath(pts), areas };
+    // A day with no data on either side has no line to draw, so it is shown as a dot
+    // (e.g. when the history so far is only today).
+    const dots = pts.filter((p, i): p is { x: number; y: number } => p !== null && !pts[i - 1] && !pts[i + 1]);
+    return { s, line: smoothPath(pts), areas, dots };
   });
 
   const stride = labelStride(n, 7);
@@ -99,6 +102,11 @@ export default function LineChart({ labels, series, height = 180, chartId, acces
               strokeLinejoin="round"
             />
           ))}
+          {drawn.map(({ s, dots }) =>
+            dots.map((p, i) => (
+              <Circle key={`${s.key}-d${i}`} cx={p.x} cy={p.y} r={5} fill={s.color} stroke="#FFFFFF" strokeWidth={2} />
+            )),
+          )}
 
           {labels.map((l, i) =>
             i % stride === 0 || i === n - 1 ? (
