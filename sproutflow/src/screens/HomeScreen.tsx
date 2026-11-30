@@ -356,7 +356,7 @@ export default function HomeScreen() {
           </Pressable>
           <View style={styles.greeting}>
             <Text style={styles.hello} numberOfLines={1}>
-              {greetingName ? `Ayubowan, ${greetingName}! 👋` : 'Ayubowan! 👋'}
+              {greetingName ? `Welcome, ${greetingName}! 👋` : 'Welcome! 👋'}
             </Text>
             <Text style={styles.place} numberOfLines={1}>
               {weather?.place ?? 'Colombo, Sri Lanka'}
