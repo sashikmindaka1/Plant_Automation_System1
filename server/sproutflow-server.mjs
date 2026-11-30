@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import nodemailer from 'nodemailer';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const databasePath = process.env.PLANT_SPECIES_DB ?? join(directory, 'species.db');
@@ -45,6 +46,77 @@ const LOW_ALERT_THRESHOLD = 20;
 const CHECK_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 const DEFAULT_EMAIL = 'guest@sproutflow.local';
 
+// --- EMAIL ALERT MAILER (< 20% ONLY) ---
+const alertEmailUser = process.env.ALERT_EMAIL_USER?.trim() ?? '';
+const alertEmailPass = process.env.ALERT_EMAIL_PASS?.trim() ?? '';
+
+const mailer =
+  alertEmailUser && alertEmailPass
+    ? nodemailer.createTransport({
+        service: 'gmail',
+        auth: {
+          user: alertEmailUser,
+          pass: alertEmailPass,
+        },
+      })
+    : null;
+
+async function processLowAlertEmails(state) {
+  const { soilMoisture, waterTank } = state.telemetry;
+  const isSoilBelow20 = soilMoisture < LOW_ALERT_THRESHOLD;
+  const isTankBelow20 = waterTank < LOW_ALERT_THRESHOLD;
+
+  // Reset sent flags once levels recover to >= 20%
+  if (!isSoilBelow20) {
+    state.alerts.soilEmailSent = false;
+  }
+  if (!isTankBelow20) {
+    state.alerts.tankEmailSent = false;
+  }
+
+  const newIssues = [];
+  if (isSoilBelow20 && !state.alerts.soilEmailSent) {
+    newIssues.push(`Soil Moisture is low (${soilMoisture}% < ${LOW_ALERT_THRESHOLD}%)`);
+  }
+  if (isTankBelow20 && !state.alerts.tankEmailSent) {
+    newIssues.push(`Water Tank is low (${waterTank}% < ${LOW_ALERT_THRESHOLD}%)`);
+  }
+
+  if (newIssues.length === 0) return;
+
+  const recipient = state.ownerEmail;
+  if (!recipient || recipient === DEFAULT_EMAIL || !recipient.includes('@')) {
+    console.warn(`Low alert (<${LOW_ALERT_THRESHOLD}%) detected, but recipient email is invalid/guest: ${recipient}`);
+    return;
+  }
+
+  if (!mailer) {
+    console.warn(`Low alert (<${LOW_ALERT_THRESHOLD}%) for ${recipient}: set ALERT_EMAIL_USER and ALERT_EMAIL_PASS to send emails.`);
+    return;
+  }
+
+  try {
+    await mailer.sendMail({
+      from: `"SproutFlow Alerts" <${alertEmailUser}>`,
+      to: recipient,
+      subject: `SproutFlow Alert: Sensor Level Below ${LOW_ALERT_THRESHOLD}%`,
+      text: [
+        `SproutFlow Low Threshold Alert for ${recipient}:`,
+        ...newIssues.map((line) => `- ${line}`),
+        `Time: ${new Date().toISOString()}`,
+        'Please check your plant system or refill water.',
+      ].join('\n'),
+    });
+
+    if (isSoilBelow20) state.alerts.soilEmailSent = true;
+    if (isTankBelow20) state.alerts.tankEmailSent = true;
+    saveSimulatorState(state);
+    console.log(`Low alert email sent to ${recipient}:`, newIssues.join(' | '));
+  } catch (err) {
+    console.error('Failed to send low alert email:', err);
+  }
+}
+
 function normalizeEmail(rawEmail) {
   if (typeof rawEmail !== 'string') return DEFAULT_EMAIL;
   const cleaned = rawEmail.trim().toLowerCase();
@@ -71,6 +143,8 @@ function createDefaultState(email) {
     alerts: {
       soilMoistureAlert: false,
       waterTankAlert: false,
+      soilEmailSent: false,
+      tankEmailSent: false,
       activeBanner: null,
       history: [],
     },
@@ -111,6 +185,7 @@ function evaluateLowAlerts(state) {
     pushAlertIfNeeded(state, 'SOIL_LOW', msg, soilMoisture, LOW_ALERT_THRESHOLD);
   } else {
     state.alerts.soilMoistureAlert = false;
+    state.alerts.soilEmailSent = false;
   }
 
   if (isTankBelow20) {
@@ -120,6 +195,7 @@ function evaluateLowAlerts(state) {
     pushAlertIfNeeded(state, 'TANK_LOW', msg, waterTank, LOW_ALERT_THRESHOLD);
   } else {
     state.alerts.waterTankAlert = false;
+    state.alerts.tankEmailSent = false;
   }
 
   if (!isSoilBelow20 && !isTankBelow20) {
@@ -173,7 +249,7 @@ function saveSimulatorState(state) {
 }
 
 // Every 30 minutes: drain & check < 20% for all saved user states in DB
-const simulatorTimer = setInterval(() => {
+const simulatorTimer = setInterval(async () => {
   const rows = listAllStatesStmt.all();
   for (const row of rows) {
     try {
@@ -186,6 +262,7 @@ const simulatorTimer = setInterval(() => {
 
       evaluateLowAlerts(state);
       saveSimulatorState(state);
+      await processLowAlertEmails(state);
     } catch (err) {
       console.error('30-min simulator tick failed for', row.owner_email, err);
     }
@@ -304,6 +381,7 @@ const server = createServer(async (request, response) => {
         }
         evaluateLowAlerts(state);
         saveSimulatorState(state);
+        await processLowAlertEmails(state);
         send(response, 200, { ok: true, data: state });
         return;
       }
@@ -375,6 +453,7 @@ const server = createServer(async (request, response) => {
         }
 
         saveSimulatorState(state);
+        await processLowAlertEmails(state);
         send(response, 200, { ok: true, data: state });
         return;
       }
@@ -384,6 +463,8 @@ const server = createServer(async (request, response) => {
         state.telemetry.waterTank = 85;
         state.alerts.soilMoistureAlert = false;
         state.alerts.waterTankAlert = false;
+        state.alerts.soilEmailSent = false;
+        state.alerts.tankEmailSent = false;
         state.alerts.activeBanner = null;
         state.isEngineActive = true;
         saveSimulatorState(state);

@@ -11,6 +11,7 @@ import {
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
+import Svg, { Circle } from 'react-native-svg';
 
 import { auth } from '../api/firebaseConfig';
 import SensorPlantPicker from '../components/telemetry/SensorPlantPicker';
@@ -40,6 +41,63 @@ interface SimulatorPayload {
     waterTankAlert?: boolean;
     activeBanner?: string | null;
   };
+}
+
+interface ProgressGaugeProps {
+  value: number;
+  min?: number;
+  max?: number;
+  trackColor: string;
+  progressColor: string;
+  children: React.ReactNode;
+}
+
+function ProgressGauge({
+  value,
+  min = 0,
+  max = 100,
+  trackColor,
+  progressColor,
+  children,
+}: ProgressGaugeProps) {
+  const size = 88;
+  const strokeWidth = 6;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+
+  const span = max - min || 1;
+  const ratio = Math.min(1, Math.max(0, (value - min) / span));
+  const strokeDashoffset = circumference - ratio * circumference;
+
+  return (
+    <View style={styles.gaugeRingWrap}>
+      <Svg width={size} height={size} style={styles.gaugeSvg}>
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          stroke={trackColor}
+          strokeWidth={strokeWidth}
+          fill="none"
+        />
+        {ratio > 0 && (
+          <Circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            stroke={progressColor}
+            strokeWidth={strokeWidth}
+            strokeDasharray={`${circumference} ${circumference}`}
+            strokeDashoffset={strokeDashoffset}
+            strokeLinecap="round"
+            fill="none"
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          />
+        )}
+      </Svg>
+      <View style={styles.gaugeCenterContent}>{children}</View>
+    </View>
+  );
 }
 
 export default function MockSimulatorScreen() {
@@ -191,6 +249,12 @@ export default function MockSimulatorScreen() {
   };
 
   const handleRefillSensors = () => {
+    setSoilMoisture(75);
+    setWaterTank(85);
+    setSoilMoistureAlert(false);
+    setWaterTankAlert(false);
+    setActiveAlertBanner(null);
+    setIsEngineActive(true);
     postSimulatorAction('/api/simulator/refill');
   };
 
@@ -369,18 +433,15 @@ export default function MockSimulatorScreen() {
           </View>
 
           <View style={styles.gaugeGrid}>
-            {/* 1. Soil Moisture */}
+            {/* 1. Soil Moisture (0-100% dynamic ring) */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>SOIL MOISTURE</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: isSoilLow ? '#FECACA' : '#BBF7D0',
-                    borderTopColor: isSoilLow ? '#DC2626' : '#16A34A',
-                    borderRightColor: isSoilLow ? '#DC2626' : '#16A34A',
-                  },
-                ]}
+              <ProgressGauge
+                value={soilMoisture}
+                min={0}
+                max={100}
+                trackColor={isSoilLow ? '#FEE2E2' : '#DCFCE7'}
+                progressColor={isSoilLow ? '#DC2626' : '#16A34A'}
               >
                 <Text
                   style={[
@@ -395,7 +456,7 @@ export default function MockSimulatorScreen() {
                   size={13}
                   color={isSoilLow ? '#DC2626' : '#16A34A'}
                 />
-              </View>
+              </ProgressGauge>
               <View
                 style={[
                   styles.statusPill,
@@ -413,18 +474,15 @@ export default function MockSimulatorScreen() {
               </View>
             </View>
 
-            {/* 2. Water Tank */}
+            {/* 2. Water Tank (0-100% dynamic ring) */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>WATER TANK</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: isTankLow ? '#FECACA' : '#BAE6FD',
-                    borderTopColor: isTankLow ? '#DC2626' : '#0284C7',
-                    borderRightColor: isTankLow ? '#DC2626' : '#0284C7',
-                  },
-                ]}
+              <ProgressGauge
+                value={waterTank}
+                min={0}
+                max={100}
+                trackColor={isTankLow ? '#FEE2E2' : '#E0F2FE'}
+                progressColor={isTankLow ? '#DC2626' : '#0284C7'}
               >
                 <Text
                   style={[
@@ -439,7 +497,7 @@ export default function MockSimulatorScreen() {
                   size={13}
                   color={isTankLow ? '#DC2626' : '#0284C7'}
                 />
-              </View>
+              </ProgressGauge>
               <View
                 style={[
                   styles.statusPill,
@@ -460,21 +518,18 @@ export default function MockSimulatorScreen() {
             {/* 3. Temperature */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>TEMPERATURE</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: '#FED7AA',
-                    borderTopColor: '#EA580C',
-                    borderRightColor: '#EA580C',
-                  },
-                ]}
+              <ProgressGauge
+                value={temperature}
+                min={15}
+                max={45}
+                trackColor="#FFEDD5"
+                progressColor="#EA580C"
               >
                 <Text style={[styles.gaugeValue, { color: '#C2410C' }]}>
                   {temperature}°C
                 </Text>
                 <Ionicons name="thermometer" size={13} color="#EA580C" />
-              </View>
+              </ProgressGauge>
               <View style={[styles.statusPill, { backgroundColor: '#FFEDD5' }]}>
                 <Text style={[styles.statusPillText, { color: '#C2410C' }]}>
                   NORMAL
@@ -485,21 +540,18 @@ export default function MockSimulatorScreen() {
             {/* 4. Light Intensity */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>LIGHT LEVEL</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: '#FEF08A',
-                    borderTopColor: '#CA8A04',
-                    borderRightColor: '#CA8A04',
-                  },
-                ]}
+              <ProgressGauge
+                value={light}
+                min={0}
+                max={1000}
+                trackColor="#FEF9C3"
+                progressColor="#CA8A04"
               >
                 <Text style={[styles.gaugeValue, { color: '#A16207' }]}>
                   {light}
                 </Text>
                 <Text style={styles.luxUnit}>Lux</Text>
-              </View>
+              </ProgressGauge>
               <View style={[styles.statusPill, { backgroundColor: '#FEF9C3' }]}>
                 <Text style={[styles.statusPillText, { color: '#A16207' }]}>
                   BRIGHT
@@ -992,20 +1044,28 @@ const styles = StyleSheet.create({
     marginBottom: 9,
     letterSpacing: 0.4,
   },
-  roundGauge: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    borderWidth: 5,
-    backgroundColor: '#FFFFFF',
+  gaugeRingWrap: {
+    width: 88,
+    height: 88,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 9,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 44,
     elevation: 1,
     shadowColor: '#000',
     shadowOpacity: 0.04,
     shadowRadius: 3,
     shadowOffset: { width: 0, height: 1 },
+  },
+  gaugeSvg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+  },
+  gaugeCenterContent: {
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   gaugeValue: {
     fontSize: 17,
