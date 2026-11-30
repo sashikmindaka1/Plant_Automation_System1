@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+﻿import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const database = new DatabaseSync(databasePath);
-database.exec(readFileSync(join(directory, 'schema.sql'), 'utf8'));
+database.exec(readFileSync(join(directory, 'species-api', 'schema.sql'), 'utf8'));
 
 // Email-based simulator persistence table
 database.exec(`
