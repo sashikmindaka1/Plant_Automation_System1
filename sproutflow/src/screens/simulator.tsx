@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -11,16 +11,103 @@ import {
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Slider from '@react-native-community/slider';
+import Svg, { Circle } from 'react-native-svg';
 
+import { auth } from '../api/firebaseConfig';
 import SensorPlantPicker from '../components/telemetry/SensorPlantPicker';
 import { useVirtualSensorSync } from '../data/virtualSensor';
 
+const API_BASE_URL = 'http://localhost:3001';
+const POLL_INTERVAL_MS = 2000;
+const DEFAULT_LOW_ALERT_BELOW = 20;
+
+interface SimulatorPayload {
+  ownerEmail?: string;
+  isEngineActive?: boolean;
+  isMasterOverride?: boolean;
+  overrides?: {
+    soil?: boolean;
+    tank?: boolean;
+    temp?: boolean;
+  };
+  telemetry?: {
+    soilMoisture?: number;
+    waterTank?: number;
+    temperature?: number;
+    light?: number;
+  };
+  alerts?: {
+    soilMoistureAlert?: boolean;
+    waterTankAlert?: boolean;
+    activeBanner?: string | null;
+  };
+}
+
+interface ProgressGaugeProps {
+  value: number;
+  min?: number;
+  max?: number;
+  trackColor: string;
+  progressColor: string;
+  children: React.ReactNode;
+}
+
+function ProgressGauge({
+  value,
+  min = 0,
+  max = 100,
+  trackColor,
+  progressColor,
+  children,
+}: ProgressGaugeProps) {
+  const size = 88;
+  const strokeWidth = 6;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+
+  const span = max - min || 1;
+  const ratio = Math.min(1, Math.max(0, (value - min) / span));
+  const strokeDashoffset = circumference - ratio * circumference;
+
+  return (
+    <View style={styles.gaugeRingWrap}>
+      <Svg width={size} height={size} style={styles.gaugeSvg}>
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          stroke={trackColor}
+          strokeWidth={strokeWidth}
+          fill="none"
+        />
+        {ratio > 0 && (
+          <Circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            stroke={progressColor}
+            strokeWidth={strokeWidth}
+            strokeDasharray={`${circumference} ${circumference}`}
+            strokeDashoffset={strokeDashoffset}
+            strokeLinecap="round"
+            fill="none"
+            transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          />
+        )}
+      </Svg>
+      <View style={styles.gaugeCenterContent}>{children}</View>
+    </View>
+  );
+}
+
 export default function MockSimulatorScreen() {
+  const userEmail = auth.currentUser?.email?.trim().toLowerCase() || 'guest@sproutflow.local';
+
   // Master simulation & override states
   const [isEngineActive, setIsEngineActive] = useState(true);
   const [isMasterOverride, setIsMasterOverride] = useState(true);
 
-  // Individual slider override toggles (දැන් එකිනෙකට ස්වාධීනව වැඩ කරනවා)
+  // Individual slider override toggles
   const [soilOverride, setSoilOverride] = useState(true);
   const [tankOverride, setTankOverride] = useState(true);
   const [tempOverride, setTempOverride] = useState(false);
@@ -31,12 +118,15 @@ export default function MockSimulatorScreen() {
   const [temperature, setTemperature] = useState(28);
   const [light, setLight] = useState(650);
 
-  // Simulated alerts states
-  const [soilMoistureAlert, setSoilMoistureAlert] = useState(true);
+  // Backend rules & alert states (< 20% alerts only)
+  const [lowAlertBelow, setLowAlertBelow] = useState(DEFAULT_LOW_ALERT_BELOW);
+  const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(30);
+  const [soilMoistureAlert, setSoilMoistureAlert] = useState(false);
   const [waterTankAlert, setWaterTankAlert] = useState(false);
+  const [activeAlertBanner, setActiveAlertBanner] = useState<string | null>(null);
+  const [serverConnected, setServerConnected] = useState(true);
 
-  // Firebase: these values follow the selected plant's virtual sensor (mock_sensor_state) and
-  // slider changes / engine ticks are saved for Home, Garden, Auto Watering and Analytics.
+  // Firebase virtual sensor sync (Home, Garden, Auto Watering & Analytics)
   const sensor = useVirtualSensorSync({
     engineActive: isEngineActive,
     values: {
@@ -54,7 +144,120 @@ export default function MockSimulatorScreen() {
     alerts: { soil: soilMoistureAlert, tank: waterTankAlert },
   });
 
-  // Disable All Handler
+  const applyBackendResponse = useCallback((json: any) => {
+    if (json?.thresholds) {
+      if (typeof json.thresholds.lowAlertBelow === 'number') {
+        setLowAlertBelow(json.thresholds.lowAlertBelow);
+      }
+      if (typeof json.thresholds.checkIntervalMinutes === 'number') {
+        setCheckIntervalMinutes(json.thresholds.checkIntervalMinutes);
+      }
+    }
+
+    const payload: SimulatorPayload | undefined = json?.data;
+    if (!payload) return;
+
+    if (typeof payload.isEngineActive === 'boolean') {
+      setIsEngineActive(payload.isEngineActive);
+    }
+    if (typeof payload.isMasterOverride === 'boolean') {
+      setIsMasterOverride(payload.isMasterOverride);
+    }
+
+    if (payload.overrides) {
+      if (typeof payload.overrides.soil === 'boolean') {
+        setSoilOverride(payload.overrides.soil);
+      }
+      if (typeof payload.overrides.tank === 'boolean') {
+        setTankOverride(payload.overrides.tank);
+      }
+      if (typeof payload.overrides.temp === 'boolean') {
+        setTempOverride(payload.overrides.temp);
+      }
+    }
+
+    if (payload.telemetry) {
+      if (typeof payload.telemetry.soilMoisture === 'number') {
+        setSoilMoisture(payload.telemetry.soilMoisture);
+      }
+      if (typeof payload.telemetry.waterTank === 'number') {
+        setWaterTank(payload.telemetry.waterTank);
+      }
+      if (typeof payload.telemetry.temperature === 'number') {
+        setTemperature(payload.telemetry.temperature);
+      }
+      if (typeof payload.telemetry.light === 'number') {
+        setLight(payload.telemetry.light);
+      }
+    }
+
+    if (payload.alerts) {
+      if (typeof payload.alerts.soilMoistureAlert === 'boolean') {
+        setSoilMoistureAlert(payload.alerts.soilMoistureAlert);
+      }
+      if (typeof payload.alerts.waterTankAlert === 'boolean') {
+        setWaterTankAlert(payload.alerts.waterTankAlert);
+      }
+      setActiveAlertBanner(payload.alerts.activeBanner ?? null);
+    }
+  }, []);
+
+  // Load saved simulator data for the logged-in email
+  const fetchSimulatorState = useCallback(async () => {
+    try {
+      const encodedEmail = encodeURIComponent(userEmail);
+      const response = await fetch(`${API_BASE_URL}/api/simulator/state?email=${encodedEmail}`);
+      if (!response.ok) throw new Error('Failed to fetch simulator state');
+      const json = await response.json();
+      setServerConnected(true);
+      applyBackendResponse(json);
+    } catch {
+      setServerConnected(false);
+    }
+  }, [userEmail, applyBackendResponse]);
+
+  const postSimulatorAction = useCallback(
+    async (endpoint: string, body: Record<string, unknown> = {}) => {
+      try {
+        const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: userEmail, ...body }),
+        });
+        if (!response.ok) throw new Error('Simulator action failed');
+        const json = await response.json();
+        setServerConnected(true);
+        applyBackendResponse(json);
+      } catch {
+        setServerConnected(false);
+      }
+    },
+    [userEmail, applyBackendResponse]
+  );
+
+  // Immediately load email data on login / mount and poll for 30-min updates
+  useEffect(() => {
+    fetchSimulatorState();
+    const timer = setInterval(fetchSimulatorState, POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [fetchSimulatorState]);
+
+  const handleToggleEngine = () => {
+    const next = !isEngineActive;
+    setIsEngineActive(next);
+    postSimulatorAction('/api/simulator/engine', { isEngineActive: next });
+  };
+
+  const handleRefillSensors = () => {
+    setSoilMoisture(75);
+    setWaterTank(85);
+    setSoilMoistureAlert(false);
+    setWaterTankAlert(false);
+    setActiveAlertBanner(null);
+    setIsEngineActive(true);
+    postSimulatorAction('/api/simulator/refill');
+  };
+
   const handleDisableAll = () => {
     setIsEngineActive(false);
     setIsMasterOverride(false);
@@ -63,10 +266,11 @@ export default function MockSimulatorScreen() {
     setTempOverride(false);
     setSoilMoistureAlert(false);
     setWaterTankAlert(false);
+    setActiveAlertBanner(null);
+    postSimulatorAction('/api/simulator/disable-all');
   };
 
-  // Master toggle handler: OFF කළොත් individual overrides ත් OFF වෙනවා; ON කළොත් default ඒවා ON වෙනවා
-  const handleMasterOverrideToggle = (val) => {
+  const handleMasterOverrideToggle = (val: boolean) => {
     setIsMasterOverride(val);
     if (val) {
       setIsEngineActive(true);
@@ -77,22 +281,25 @@ export default function MockSimulatorScreen() {
       setTankOverride(false);
       setTempOverride(false);
     }
+    postSimulatorAction('/api/simulator/overrides', { isMasterOverride: val });
   };
 
-  // Individual toggle ON කළොත් Master override එකත් automatically ON වෙනවා
-  const handleIndividualToggle = (setter, val) => {
+  const handleIndividualToggle = (
+    key: 'soil' | 'tank' | 'temp',
+    setter: React.Dispatch<React.SetStateAction<boolean>>,
+    val: boolean
+  ) => {
     setter(val);
     if (val) {
       setIsMasterOverride(true);
       setIsEngineActive(true);
     }
+    postSimulatorAction('/api/simulator/overrides', { overrides: { [key]: val } });
   };
 
-  // Dynamic alert states
-  const isSoilLow = soilMoisture < 30 || soilMoistureAlert;
-  const isTankLow = waterTank < 25 || waterTankAlert;
+  const isSoilLow = soilMoisture < lowAlertBelow && soilMoistureAlert;
+  const isTankLow = waterTank < lowAlertBelow && waterTankAlert;
 
-  // Slider editable ද කියලා බලන helper එක
   const canEditSoil = isMasterOverride && soilOverride;
   const canEditTank = isMasterOverride && tankOverride;
   const canEditTemp = isMasterOverride && tempOverride;
@@ -108,12 +315,22 @@ export default function MockSimulatorScreen() {
           <View style={styles.logoBadge}>
             <MaterialCommunityIcons name="sprout" size={22} color="#144D29" />
           </View>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.brandTitle}>SproutFlow</Text>
             <Text style={styles.headerSubtitle}>
-              Mock Sensor Telemetry & Simulator
+              {serverConnected
+                ? `${userEmail} • Every ${checkIntervalMinutes}m (< ${lowAlertBelow}%)`
+                : 'Backend Unreachable • Check API_BASE_URL'}
             </Text>
           </View>
+          <TouchableOpacity
+            style={styles.refillButton}
+            activeOpacity={0.85}
+            onPress={handleRefillSensors}
+          >
+            <Ionicons name="refresh" size={14} color="#144D29" />
+            <Text style={styles.refillButtonText}>REFILL</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
@@ -121,12 +338,27 @@ export default function MockSimulatorScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
+        {/* ALERT BANNER (< 20% ONLY) */}
+        {activeAlertBanner && (soilMoisture < lowAlertBelow || waterTank < lowAlertBelow) && (
+          <View style={styles.alertBanner}>
+            <Ionicons name="warning" size={18} color="#FFFFFF" />
+            <Text style={styles.alertBannerText}>{activeAlertBanner}</Text>
+            <TouchableOpacity
+              onPress={() =>
+                postSimulatorAction('/api/simulator/alerts', { dismissBanner: true })
+              }
+            >
+              <Ionicons name="close" size={18} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+        )}
+
         {/* ENGINE STATUS BAR */}
         <View style={styles.statusBar}>
           <TouchableOpacity
             style={styles.statusLeft}
             activeOpacity={0.75}
-            onPress={() => setIsEngineActive(!isEngineActive)}
+            onPress={handleToggleEngine}
           >
             <View
               style={[
@@ -149,9 +381,11 @@ export default function MockSimulatorScreen() {
             </View>
             <View>
               <Text style={styles.statusTitle}>
-                {isEngineActive ? 'Mock Engine: Active' : 'Mock Engine: Paused'}
+                {isEngineActive ? 'Backend Engine: Active' : 'Backend Engine: Paused'}
               </Text>
-              <Text style={styles.statusSub}>Tap to toggle simulation engine</Text>
+              <Text style={styles.statusSub}>
+                Saved per email in DB • Checked every {checkIntervalMinutes}m (&lt; {lowAlertBelow}%)
+              </Text>
             </View>
           </TouchableOpacity>
 
@@ -199,18 +433,15 @@ export default function MockSimulatorScreen() {
           </View>
 
           <View style={styles.gaugeGrid}>
-            {/* 1. Soil Moisture */}
+            {/* 1. Soil Moisture (0-100% dynamic ring) */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>SOIL MOISTURE</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: isSoilLow ? '#FECACA' : '#BBF7D0',
-                    borderTopColor: isSoilLow ? '#DC2626' : '#16A34A',
-                    borderRightColor: isSoilLow ? '#DC2626' : '#16A34A',
-                  },
-                ]}
+              <ProgressGauge
+                value={soilMoisture}
+                min={0}
+                max={100}
+                trackColor={isSoilLow ? '#FEE2E2' : '#DCFCE7'}
+                progressColor={isSoilLow ? '#DC2626' : '#16A34A'}
               >
                 <Text
                   style={[
@@ -225,7 +456,7 @@ export default function MockSimulatorScreen() {
                   size={13}
                   color={isSoilLow ? '#DC2626' : '#16A34A'}
                 />
-              </View>
+              </ProgressGauge>
               <View
                 style={[
                   styles.statusPill,
@@ -238,23 +469,20 @@ export default function MockSimulatorScreen() {
                     { color: isSoilLow ? '#DC2626' : '#15803D' },
                   ]}
                 >
-                  {isSoilLow ? 'LOW' : 'OPTIMAL'}
+                  {isSoilLow ? `LOW (<${lowAlertBelow}%)` : 'OPTIMAL'}
                 </Text>
               </View>
             </View>
 
-            {/* 2. Water Tank */}
+            {/* 2. Water Tank (0-100% dynamic ring) */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>WATER TANK</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: isTankLow ? '#FECACA' : '#BAE6FD',
-                    borderTopColor: isTankLow ? '#DC2626' : '#0284C7',
-                    borderRightColor: isTankLow ? '#DC2626' : '#0284C7',
-                  },
-                ]}
+              <ProgressGauge
+                value={waterTank}
+                min={0}
+                max={100}
+                trackColor={isTankLow ? '#FEE2E2' : '#E0F2FE'}
+                progressColor={isTankLow ? '#DC2626' : '#0284C7'}
               >
                 <Text
                   style={[
@@ -269,7 +497,7 @@ export default function MockSimulatorScreen() {
                   size={13}
                   color={isTankLow ? '#DC2626' : '#0284C7'}
                 />
-              </View>
+              </ProgressGauge>
               <View
                 style={[
                   styles.statusPill,
@@ -282,7 +510,7 @@ export default function MockSimulatorScreen() {
                     { color: isTankLow ? '#DC2626' : '#0369A1' },
                   ]}
                 >
-                  {isTankLow ? 'EMPTY' : 'GOOD'}
+                  {isTankLow ? `LOW (<${lowAlertBelow}%)` : 'GOOD'}
                 </Text>
               </View>
             </View>
@@ -290,21 +518,18 @@ export default function MockSimulatorScreen() {
             {/* 3. Temperature */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>TEMPERATURE</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: '#FED7AA',
-                    borderTopColor: '#EA580C',
-                    borderRightColor: '#EA580C',
-                  },
-                ]}
+              <ProgressGauge
+                value={temperature}
+                min={15}
+                max={45}
+                trackColor="#FFEDD5"
+                progressColor="#EA580C"
               >
                 <Text style={[styles.gaugeValue, { color: '#C2410C' }]}>
                   {temperature}°C
                 </Text>
                 <Ionicons name="thermometer" size={13} color="#EA580C" />
-              </View>
+              </ProgressGauge>
               <View style={[styles.statusPill, { backgroundColor: '#FFEDD5' }]}>
                 <Text style={[styles.statusPillText, { color: '#C2410C' }]}>
                   NORMAL
@@ -315,21 +540,18 @@ export default function MockSimulatorScreen() {
             {/* 4. Light Intensity */}
             <View style={styles.gaugeCard}>
               <Text style={styles.gaugeLabel}>LIGHT LEVEL</Text>
-              <View
-                style={[
-                  styles.roundGauge,
-                  {
-                    borderColor: '#FEF08A',
-                    borderTopColor: '#CA8A04',
-                    borderRightColor: '#CA8A04',
-                  },
-                ]}
+              <ProgressGauge
+                value={light}
+                min={0}
+                max={1000}
+                trackColor="#FEF9C3"
+                progressColor="#CA8A04"
               >
                 <Text style={[styles.gaugeValue, { color: '#A16207' }]}>
                   {light}
                 </Text>
                 <Text style={styles.luxUnit}>Lux</Text>
-              </View>
+              </ProgressGauge>
               <View style={[styles.statusPill, { backgroundColor: '#FEF9C3' }]}>
                 <Text style={[styles.statusPillText, { color: '#A16207' }]}>
                   BRIGHT
@@ -348,7 +570,7 @@ export default function MockSimulatorScreen() {
                 <Text style={styles.cardTitle}>DEMO GOD-MODE SLIDERS</Text>
               </View>
               <Text style={styles.cardSubtitle}>
-                Enable a channel switch to drag & override sensor values
+                Saves slider values per email to DB (&lt; {lowAlertBelow}% triggers alert)
               </Text>
             </View>
             <Switch
@@ -379,7 +601,7 @@ export default function MockSimulatorScreen() {
               <Switch
                 value={soilOverride}
                 onValueChange={(val) =>
-                  handleIndividualToggle(setSoilOverride, val)
+                  handleIndividualToggle('soil', setSoilOverride, val)
                 }
                 trackColor={{ false: '#CBD5E1', true: '#86EFAC' }}
                 thumbColor={soilOverride ? '#15803D' : '#F8FAFC'}
@@ -393,6 +615,9 @@ export default function MockSimulatorScreen() {
               value={soilMoisture}
               disabled={!canEditSoil}
               onValueChange={setSoilMoisture}
+              onSlidingComplete={(val) =>
+                postSimulatorAction('/api/simulator/telemetry', { soilMoisture: val })
+              }
               minimumTrackTintColor="#16A34A"
               maximumTrackTintColor="#DCE5DF"
               thumbTintColor="#14532D"
@@ -426,7 +651,7 @@ export default function MockSimulatorScreen() {
               <Switch
                 value={tankOverride}
                 onValueChange={(val) =>
-                  handleIndividualToggle(setTankOverride, val)
+                  handleIndividualToggle('tank', setTankOverride, val)
                 }
                 trackColor={{ false: '#CBD5E1', true: '#7DD3FC' }}
                 thumbColor={tankOverride ? '#0284C7' : '#F8FAFC'}
@@ -440,6 +665,9 @@ export default function MockSimulatorScreen() {
               value={waterTank}
               disabled={!canEditTank}
               onValueChange={setWaterTank}
+              onSlidingComplete={(val) =>
+                postSimulatorAction('/api/simulator/telemetry', { waterTank: val })
+              }
               minimumTrackTintColor="#0284C7"
               maximumTrackTintColor="#DCE5DF"
               thumbTintColor="#0369A1"
@@ -474,7 +702,7 @@ export default function MockSimulatorScreen() {
               <Switch
                 value={tempOverride}
                 onValueChange={(val) =>
-                  handleIndividualToggle(setTempOverride, val)
+                  handleIndividualToggle('temp', setTempOverride, val)
                 }
                 trackColor={{ false: '#CBD5E1', true: '#FDBA74' }}
                 thumbColor={tempOverride ? '#EA580C' : '#F8FAFC'}
@@ -488,6 +716,9 @@ export default function MockSimulatorScreen() {
               value={temperature}
               disabled={!canEditTemp}
               onValueChange={setTemperature}
+              onSlidingComplete={(val) =>
+                postSimulatorAction('/api/simulator/telemetry', { temperature: val })
+              }
               minimumTrackTintColor="#EA580C"
               maximumTrackTintColor="#DCE5DF"
               thumbTintColor="#C2410C"
@@ -495,32 +726,38 @@ export default function MockSimulatorScreen() {
           </View>
         </View>
 
-        {/* SECTION 3: SIMULATED ALERTS */}
+        {/* SECTION 3: LOW THRESHOLD ALERTS (< 20% ONLY) */}
         <View style={styles.card}>
           <View style={[styles.sectionTitleGroup, { marginBottom: 12 }]}>
             <Ionicons name="notifications" size={17} color="#DC2626" />
-            <Text style={styles.cardTitle}>SIMULATED ALERTS</Text>
+            <Text style={styles.cardTitle}>LOW ALERTS (&lt; {lowAlertBelow}% ONLY)</Text>
           </View>
 
           {/* Alert 1 */}
           <View
             style={[
               styles.alertItem,
-              soilMoistureAlert && styles.alertItemActive,
+              isSoilLow && styles.alertItemActive,
             ]}
           >
             <View style={styles.alertIconBox}>
               <Ionicons name="warning" size={18} color="#DC2626" />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.alertTitle}>Critical Low Moisture</Text>
-              <Text style={styles.alertSub}>Trigger dry soil warning state</Text>
+              <Text style={styles.alertTitle}>Low Soil Moisture Alert</Text>
+              <Text style={styles.alertSub}>
+                Triggers only below {lowAlertBelow}% (Current: {soilMoisture}%)
+              </Text>
             </View>
             <Switch
-              value={soilMoistureAlert}
-              onValueChange={setSoilMoistureAlert}
+              value={soilMoisture < lowAlertBelow && soilMoistureAlert}
+              disabled={soilMoisture >= lowAlertBelow}
+              onValueChange={(val) => {
+                setSoilMoistureAlert(val);
+                postSimulatorAction('/api/simulator/alerts', { soilMoistureAlert: val });
+              }}
               trackColor={{ false: '#CBD5E1', true: '#FCA5A5' }}
-              thumbColor={soilMoistureAlert ? '#DC2626' : '#F8FAFC'}
+              thumbColor={isSoilLow ? '#DC2626' : '#F8FAFC'}
             />
           </View>
 
@@ -529,21 +766,27 @@ export default function MockSimulatorScreen() {
             style={[
               styles.alertItem,
               { marginBottom: 0 },
-              waterTankAlert && styles.alertItemActive,
+              isTankLow && styles.alertItemActive,
             ]}
           >
             <View style={styles.alertIconBox}>
               <Ionicons name="water" size={18} color="#DC2626" />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.alertTitle}>Empty Water Tank</Text>
-              <Text style={styles.alertSub}>Simulate low reservoir cutoff</Text>
+              <Text style={styles.alertTitle}>Low Water Tank Alert</Text>
+              <Text style={styles.alertSub}>
+                Triggers only below {lowAlertBelow}% (Current: {waterTank}%)
+              </Text>
             </View>
             <Switch
-              value={waterTankAlert}
-              onValueChange={setWaterTankAlert}
+              value={waterTank < lowAlertBelow && waterTankAlert}
+              disabled={waterTank >= lowAlertBelow}
+              onValueChange={(val) => {
+                setWaterTankAlert(val);
+                postSimulatorAction('/api/simulator/alerts', { waterTankAlert: val });
+              }}
               trackColor={{ false: '#CBD5E1', true: '#FCA5A5' }}
-              thumbColor={waterTankAlert ? '#DC2626' : '#F8FAFC'}
+              thumbColor={isTankLow ? '#DC2626' : '#F8FAFC'}
             />
           </View>
         </View>
@@ -604,6 +847,42 @@ const styles = StyleSheet.create({
     color: '#BBF7D0',
     marginTop: 1,
     fontWeight: '500',
+  },
+  refillButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DCFCE7',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  refillButtonText: {
+    color: '#144D29',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  alertBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#DC2626',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginBottom: 14,
+    elevation: 4,
+    shadowColor: '#DC2626',
+    shadowOpacity: 0.25,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  alertBannerText: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+    lineHeight: 16,
   },
   scrollContent: {
     padding: 16,
@@ -765,20 +1044,28 @@ const styles = StyleSheet.create({
     marginBottom: 9,
     letterSpacing: 0.4,
   },
-  roundGauge: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    borderWidth: 5,
-    backgroundColor: '#FFFFFF',
+  gaugeRingWrap: {
+    width: 88,
+    height: 88,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 9,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 44,
     elevation: 1,
     shadowColor: '#000',
     shadowOpacity: 0.04,
     shadowRadius: 3,
     shadowOffset: { width: 0, height: 1 },
+  },
+  gaugeSvg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+  },
+  gaugeCenterContent: {
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   gaugeValue: {
     fontSize: 17,
