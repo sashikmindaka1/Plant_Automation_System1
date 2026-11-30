@@ -53,3 +53,5 @@ INSERT OR IGNORE INTO plant_species (
   ('PLANT-028', 'Croton', 'Codiaeum variegatum', 'Tropical', 'A colorful tropical shrub that maintains vivid foliage with warmth, humidity, and bright light.', 45, 70, 10000, 25000, 20, 30),
   ('PLANT-029', 'Hibiscus', 'Hibiscus rosa-sinensis', 'Tropical', 'A flowering tropical shrub that needs warmth, strong light, and regular moisture for blooming.', 45, 70, 15000, 30000, 18, 30),
   ('PLANT-030', 'Alocasia', 'Alocasia macrorrhizos', 'Tropical', 'A tropical foliage plant that grows best in warmth, humidity, and consistently moist but aerated soil.', 50, 75, 5000, 18000, 20, 30);
+
+
